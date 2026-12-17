@@ -1,0 +1,60 @@
+# Root gitignore for ShopKart
+
+# Dependencies
+node_modules/
+
+# Build & cache directories
+dist/
+dist-ssr/
+build/
+.vite/
+.cache/
+coverage/
+
+# Environment files & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.secret
+credentials.json
+serviceAccountKey.json
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# WhatsApp session data & cache (personal credentials/session tokens)
+.wwebjs_auth/
+.wwebjs_cache/
+server/.wwebjs_auth/
+server/.wwebjs_cache/
+sessions/
+tokens/
+
+# Generated customer tax invoices
+server/invoices/*.pdf
+!server/invoices/.gitkeep
+
+# Temporary & backup files
+*.bak
+*.tmp
+*.temp
+*.swp
+*.swo
+*~
+start_mongo_output.txt

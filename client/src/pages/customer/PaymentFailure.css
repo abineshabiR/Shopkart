@@ -1,0 +1,111 @@
+/* =========================================================
+   PAYMENT FAILURE PAGE STYLES
+========================================================= */
+
+.payment-failure-card {
+    background: var(--bg-card, #ffffff);
+    border: 1px solid var(--border-color, #e2e8f0);
+    border-radius: 20px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.05);
+    padding: 40px 36px;
+    text-align: center;
+}
+
+.failure-icon-badge {
+    width: 72px;
+    height: 72px;
+    border-radius: 50%;
+    background: #fee2e2;
+    color: #dc2626;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin: 0 auto 20px;
+    animation: failureShake 0.4s ease;
+}
+
+[data-theme="dark"] .failure-icon-badge {
+    background: #450a0a;
+    color: #f87171;
+}
+
+@keyframes failureShake {
+    0%, 100% { transform: translateX(0); }
+    20%, 60% { transform: translateX(-6px); }
+    40%, 80% { transform: translateX(6px); }
+}
+
+.payment-failure-card h1 {
+    font-size: 26px;
+    font-weight: 800;
+    margin: 0 0 8px;
+    color: var(--text-primary, #0f172a);
+    letter-spacing: -0.02em;
+}
+
+.payment-failure-card .subtitle {
+    font-size: 14.5px;
+    color: var(--text-muted, #64748b);
+    margin: 0 0 24px;
+}
+
+.payment-failure-reason-box {
+    background: #fef2f2;
+    border: 1px solid #fecaca;
+    border-radius: 12px;
+    padding: 14px 18px;
+    margin-bottom: 24px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    text-align: left;
+    color: #991b1b;
+    font-size: 13.5px;
+}
+
+[data-theme="dark"] .payment-failure-reason-box {
+    background: #2b0c0c;
+    border-color: #5c1818;
+    color: #fca5a5;
+}
+
+.receipt-status-pill.failed {
+    background: #fee2e2;
+    color: #dc2626;
+}
+
+.payment-action-retry {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    height: 50px;
+    border-radius: 10px;
+    background: #dc2626;
+    color: #ffffff;
+    font-size: 15px;
+    font-weight: 700;
+    text-decoration: none;
+    border: none;
+    cursor: pointer;
+    box-shadow: 0 4px 14px rgba(220, 38, 38, 0.3);
+    transition: all 0.2s ease;
+}
+
+.payment-action-retry:hover {
+    background: #b91c1c;
+    transform: translateY(-1px);
+    box-shadow: 0 6px 18px rgba(220, 38, 38, 0.4);
+}
+
+.payment-support-link-row {
+    margin-top: 24px;
+    font-size: 13px;
+    color: var(--text-muted, #64748b);
+}
+
+.payment-support-link-row a {
+    color: var(--primary, #2563eb);
+    font-weight: 600;
+    text-decoration: underline;
+}

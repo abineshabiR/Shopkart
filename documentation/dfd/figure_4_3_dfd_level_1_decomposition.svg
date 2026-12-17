@@ -1,0 +1,350 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1200" width="1600" height="1200" style="background-color: #ffffff; font-family: 'Segoe UI', Arial, sans-serif;">
+  <defs>
+    <filter id="shadow1" x="-6%" y="-6%" width="118%" height="118%">
+      <feDropShadow dx="2" dy="3" stdDeviation="2.5" flood-color="#000000" flood-opacity="0.22"/>
+    </filter>
+    <linearGradient id="entityGrad1" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#e2e5e9"/>
+    </linearGradient>
+    <marker id="arrow1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#1e293b"/>
+    </marker>
+  </defs>
+
+  <!-- Title & Figure Subtitle -->
+  <text x="800" y="38" text-anchor="middle" font-size="23" font-weight="700" fill="#0f172a">ShopKart E-Commerce Web Application</text>
+  <text x="800" y="64" text-anchor="middle" font-size="15" font-weight="600" fill="#475569">Figure 4.3 – Level 1 Data Flow Diagram (Functional Decomposition)</text>
+
+  <!-- ======================================================== -->
+  <!-- EXTERNAL ENTITIES -->
+  <!-- ======================================================== -->
+
+  <!-- Customer Entity (Left, Upper) -->
+  <g filter="url(#shadow1)">
+    <rect x="40" y="280" width="170" height="95" rx="5" fill="url(#entityGrad1)" stroke="#1e293b" stroke-width="1.8"/>
+    <text x="125" y="325" text-anchor="middle" font-size="16" font-weight="700" fill="#0f172a">Customer</text>
+    <text x="125" y="346" text-anchor="middle" font-size="11.5" fill="#475569">(Buyer / Web User)</text>
+  </g>
+
+  <!-- Administrator Entity (Left, Lower) -->
+  <g filter="url(#shadow1)">
+    <rect x="40" y="800" width="170" height="95" rx="5" fill="url(#entityGrad1)" stroke="#1e293b" stroke-width="1.8"/>
+    <text x="125" y="845" text-anchor="middle" font-size="16" font-weight="700" fill="#0f172a">Administrator</text>
+    <text x="125" y="866" text-anchor="middle" font-size="11.5" fill="#475569">(Staff / Store Admin)</text>
+  </g>
+
+  <!-- WhatsApp Web Service Entity (Right, Lower) -->
+  <g filter="url(#shadow1)">
+    <rect x="1370" y="940" width="190" height="85" rx="5" fill="url(#entityGrad1)" stroke="#1e293b" stroke-width="1.8"/>
+    <text x="1465" y="977" text-anchor="middle" font-size="15" font-weight="700" fill="#0f172a">WhatsApp Web</text>
+    <text x="1465" y="997" text-anchor="middle" font-size="15" font-weight="700" fill="#0f172a">Service</text>
+    <text x="1465" y="1015" text-anchor="middle" font-size="11" fill="#475569">(External Gateway)</text>
+  </g>
+
+  <!-- ======================================================== -->
+  <!-- MAJOR PROCESSES -->
+  <!-- ======================================================== -->
+
+  <!-- Process 1.0 -->
+  <g filter="url(#shadow1)">
+    <ellipse cx="400" cy="130" rx="120" ry="52" fill="#ffffff" stroke="#0f172a" stroke-width="2"/>
+    <text x="400" y="116" text-anchor="middle" font-size="16" font-weight="800" fill="#0f172a">1.0</text>
+    <text x="400" y="136" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">User Authentication &amp;</text>
+    <text x="400" y="154" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">Profile Management</text>
+  </g>
+
+  <!-- Process 2.0 -->
+  <g filter="url(#shadow1)">
+    <ellipse cx="400" cy="330" rx="120" ry="52" fill="#ffffff" stroke="#0f172a" stroke-width="2"/>
+    <text x="400" y="316" text-anchor="middle" font-size="16" font-weight="800" fill="#0f172a">2.0</text>
+    <text x="400" y="336" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">Product Catalog &amp;</text>
+    <text x="400" y="354" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">Inventory Management</text>
+  </g>
+
+  <!-- Process 3.0 -->
+  <g filter="url(#shadow1)">
+    <ellipse cx="400" cy="530" rx="120" ry="52" fill="#ffffff" stroke="#0f172a" stroke-width="2"/>
+    <text x="400" y="516" text-anchor="middle" font-size="16" font-weight="800" fill="#0f172a">3.0</text>
+    <text x="400" y="536" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">Cart &amp; Wishlist State</text>
+    <text x="400" y="554" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">Management</text>
+  </g>
+
+  <!-- Process 4.0 -->
+  <g filter="url(#shadow1)">
+    <ellipse cx="1060" cy="330" rx="130" ry="56" fill="#ffffff" stroke="#0f172a" stroke-width="2"/>
+    <text x="1060" y="314" text-anchor="middle" font-size="16" font-weight="800" fill="#0f172a">4.0</text>
+    <text x="1060" y="334" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">Checkout &amp; Simulated</text>
+    <text x="1060" y="352" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">Payment Processing</text>
+  </g>
+
+  <!-- Process 5.0 -->
+  <g filter="url(#shadow1)">
+    <ellipse cx="1060" cy="630" rx="130" ry="56" fill="#ffffff" stroke="#0f172a" stroke-width="2"/>
+    <text x="1060" y="614" text-anchor="middle" font-size="16" font-weight="800" fill="#0f172a">5.0</text>
+    <text x="1060" y="634" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">Order Management &amp;</text>
+    <text x="1060" y="652" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">Invoice Generation</text>
+  </g>
+
+  <!-- Process 6.0 -->
+  <g filter="url(#shadow1)">
+    <ellipse cx="400" cy="960" rx="120" ry="52" fill="#ffffff" stroke="#0f172a" stroke-width="2"/>
+    <text x="400" y="946" text-anchor="middle" font-size="16" font-weight="800" fill="#0f172a">6.0</text>
+    <text x="400" y="966" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">Customer Support &amp;</text>
+    <text x="400" y="984" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">Helpdesk Service</text>
+  </g>
+
+  <!-- Process 7.0 -->
+  <g filter="url(#shadow1)">
+    <ellipse cx="1060" cy="960" rx="130" ry="54" fill="#ffffff" stroke="#0f172a" stroke-width="2"/>
+    <text x="1060" y="944" text-anchor="middle" font-size="16" font-weight="800" fill="#0f172a">7.0</text>
+    <text x="1060" y="964" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">In-App &amp; WhatsApp</text>
+    <text x="1060" y="982" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">Notification Dispatch</text>
+  </g>
+
+  <!-- ======================================================== -->
+  <!-- DATA STORES (Gane & Sarson Notation) -->
+  <!-- ======================================================== -->
+
+  <!-- D1: users / otps -->
+  <g filter="url(#shadow1)">
+    <rect x="680" y="108" width="45" height="44" fill="#e2e8f0" stroke="#1e293b" stroke-width="1.6"/>
+    <text x="702" y="135" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">D1</text>
+    <path d="M 725 108 L 890 108 M 725 152 L 890 152" stroke="#1e293b" stroke-width="1.6" fill="none"/>
+    <rect x="725" y="109" width="165" height="42" fill="#ffffff"/>
+    <text x="735" y="135" font-size="13" font-weight="600" fill="#0f172a">users / otps</text>
+  </g>
+
+  <!-- D2: products -->
+  <g filter="url(#shadow1)">
+    <rect x="680" y="308" width="45" height="44" fill="#e2e8f0" stroke="#1e293b" stroke-width="1.6"/>
+    <text x="702" y="335" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">D2</text>
+    <path d="M 725 308 L 890 308 M 725 352 L 890 352" stroke="#1e293b" stroke-width="1.6" fill="none"/>
+    <rect x="725" y="309" width="165" height="42" fill="#ffffff"/>
+    <text x="735" y="335" font-size="13" font-weight="600" fill="#0f172a">products</text>
+  </g>
+
+  <!-- D3: Client LocalStorage (Fixed y-coordinate bug!) -->
+  <g filter="url(#shadow1)">
+    <rect x="680" y="508" width="45" height="44" fill="#e2e8f0" stroke="#1e293b" stroke-width="1.6"/>
+    <text x="702" y="535" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">D3</text>
+    <path d="M 725 508 L 910 508 M 725 552 L 910 552" stroke="#1e293b" stroke-width="1.6" fill="none"/>
+    <rect x="725" y="509" width="185" height="42" fill="#ffffff"/>
+    <text x="735" y="535" font-size="12" font-weight="600" fill="#0f172a">Client LocalStorage</text>
+  </g>
+
+  <!-- D4: coupons -->
+  <g filter="url(#shadow1)">
+    <rect x="1310" y="250" width="45" height="44" fill="#e2e8f0" stroke="#1e293b" stroke-width="1.6"/>
+    <text x="1332" y="277" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">D4</text>
+    <path d="M 1355 250 L 1510 250 M 1355 294 L 1510 294" stroke="#1e293b" stroke-width="1.6" fill="none"/>
+    <rect x="1355" y="251" width="155" height="42" fill="#ffffff"/>
+    <text x="1365" y="277" font-size="13" font-weight="600" fill="#0f172a">coupons</text>
+  </g>
+
+  <!-- D5: addresses -->
+  <g filter="url(#shadow1)">
+    <rect x="1310" y="340" width="45" height="44" fill="#e2e8f0" stroke="#1e293b" stroke-width="1.6"/>
+    <text x="1332" y="367" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">D5</text>
+    <path d="M 1355 340 L 1510 340 M 1355 384 L 1510 384" stroke="#1e293b" stroke-width="1.6" fill="none"/>
+    <rect x="1355" y="341" width="155" height="42" fill="#ffffff"/>
+    <text x="1365" y="367" font-size="13" font-weight="600" fill="#0f172a">addresses</text>
+  </g>
+
+  <!-- D6: orders -->
+  <g filter="url(#shadow1)">
+    <rect x="1310" y="570" width="45" height="44" fill="#e2e8f0" stroke="#1e293b" stroke-width="1.6"/>
+    <text x="1332" y="597" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">D6</text>
+    <path d="M 1355 570 L 1510 570 M 1355 614 L 1510 614" stroke="#1e293b" stroke-width="1.6" fill="none"/>
+    <rect x="1355" y="571" width="155" height="42" fill="#ffffff"/>
+    <text x="1365" y="597" font-size="13" font-weight="600" fill="#0f172a">orders</text>
+  </g>
+
+  <!-- D7: Invoices File Storage -->
+  <g filter="url(#shadow1)">
+    <rect x="1310" y="660" width="45" height="44" fill="#e2e8f0" stroke="#1e293b" stroke-width="1.6"/>
+    <text x="1332" y="687" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">D7</text>
+    <path d="M 1355 660 L 1535 660 M 1355 704 L 1535 704" stroke="#1e293b" stroke-width="1.6" fill="none"/>
+    <rect x="1355" y="661" width="180" height="42" fill="#ffffff"/>
+    <text x="1365" y="687" font-size="12" font-weight="600" fill="#0f172a">invoices/ (Disk Storage)</text>
+  </g>
+
+  <!-- D8: supporttickets -->
+  <g filter="url(#shadow1)">
+    <rect x="680" y="938" width="45" height="44" fill="#e2e8f0" stroke="#1e293b" stroke-width="1.6"/>
+    <text x="702" y="965" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">D8</text>
+    <path d="M 725 938 L 890 938 M 725 982 L 890 982" stroke="#1e293b" stroke-width="1.6" fill="none"/>
+    <rect x="725" y="939" width="165" height="42" fill="#ffffff"/>
+    <text x="735" y="965" font-size="13" font-weight="600" fill="#0f172a">supporttickets</text>
+  </g>
+
+  <!-- D9: notifications -->
+  <g filter="url(#shadow1)">
+    <rect x="1310" y="850" width="45" height="44" fill="#e2e8f0" stroke="#1e293b" stroke-width="1.6"/>
+    <text x="1332" y="877" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">D9</text>
+    <path d="M 1355 850 L 1510 850 M 1355 894 L 1510 894" stroke="#1e293b" stroke-width="1.6" fill="none"/>
+    <rect x="1355" y="851" width="155" height="42" fill="#ffffff"/>
+    <text x="1365" y="877" font-size="13" font-weight="600" fill="#0f172a">notifications</text>
+  </g>
+
+  <!-- D10: whatsappdeliveries -->
+  <g filter="url(#shadow1)">
+    <rect x="1310" y="1040" width="45" height="44" fill="#e2e8f0" stroke="#1e293b" stroke-width="1.6"/>
+    <text x="1332" y="1067" text-anchor="middle" font-size="12" font-weight="700" fill="#0f172a">D10</text>
+    <path d="M 1355 1040 L 1545 1040 M 1355 1084 L 1545 1084" stroke="#1e293b" stroke-width="1.6" fill="none"/>
+    <rect x="1355" y="1041" width="190" height="42" fill="#ffffff"/>
+    <text x="1365" y="1067" font-size="12" font-weight="600" fill="#0f172a">whatsappdeliveries</text>
+  </g>
+
+  <!-- ======================================================== -->
+  <!-- DATA FLOWS (Carefully Uncrossed Paths) -->
+  <!-- ======================================================== -->
+
+  <!-- Customer -> 1.0 (Credentials) -->
+  <path d="M 160 280 C 190 190, 240 145, 280 135" fill="none" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow1)"/>
+  <rect x="155" y="175" width="125" height="20" rx="3" fill="#ffffff" fill-opacity="0.96" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="217" y="189" text-anchor="middle" font-size="9.5" font-weight="600" fill="#1e293b">Credentials &amp; OTP</text>
+
+  <!-- 1.0 -> Customer (JWT) -->
+  <path d="M 295 160 C 255 195, 215 240, 190 280" fill="none" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow1)"/>
+  <rect x="200" y="215" width="115" height="20" rx="3" fill="#ffffff" fill-opacity="0.96" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="257" y="229" text-anchor="middle" font-size="9.5" font-weight="600" fill="#1e293b">JWT Token &amp; User</text>
+
+  <!-- 1.0 <-> D1 -->
+  <path d="M 520 120 L 680 120" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow1)"/>
+  <path d="M 680 140 L 520 140" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow1)"/>
+  <rect x="545" y="102" width="110" height="18" rx="2" fill="#ffffff" fill-opacity="0.9" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="600" y="115" text-anchor="middle" font-size="9" font-weight="600" fill="#1e293b">Store / Verify User</text>
+
+  <!-- Customer -> 2.0 (Search) -->
+  <path d="M 210 320 L 280 325" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow1)"/>
+  <rect x="205" y="302" width="90" height="18" rx="2" fill="#ffffff" fill-opacity="0.96" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="250" y="315" text-anchor="middle" font-size="9.5" font-weight="600" fill="#1e293b">Search Queries</text>
+
+  <!-- 2.0 -> Customer (Catalog) -->
+  <path d="M 280 345 L 210 345" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow1)"/>
+  <rect x="205" y="348" width="90" height="18" rx="2" fill="#ffffff" fill-opacity="0.96" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="250" y="361" text-anchor="middle" font-size="9.5" font-weight="600" fill="#1e293b">Catalog Items</text>
+
+  <!-- 2.0 <-> D2 -->
+  <path d="M 520 320 L 680 320" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow1)"/>
+  <path d="M 680 340 L 520 340" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow1)"/>
+  <rect x="545" y="302" width="110" height="18" rx="2" fill="#ffffff" fill-opacity="0.9" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="600" y="315" text-anchor="middle" font-size="9" font-weight="600" fill="#1e293b">Query / Filter Data</text>
+
+  <!-- Customer -> 3.0 (Cart / Wishlist) -->
+  <path d="M 160 375 C 190 440, 240 500, 285 520" fill="none" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow1)"/>
+  <rect x="175" y="445" width="125" height="20" rx="3" fill="#ffffff" fill-opacity="0.96" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="237" y="459" text-anchor="middle" font-size="9.5" font-weight="600" fill="#1e293b">Add/Remove Items</text>
+
+  <!-- 3.0 <-> D3 (LocalStorage) -->
+  <path d="M 520 520 L 680 520" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow1)"/>
+  <path d="M 680 540 L 520 540" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow1)"/>
+  <rect x="550" y="502" width="100" height="18" rx="2" fill="#ffffff" fill-opacity="0.9" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="600" y="515" text-anchor="middle" font-size="9" font-weight="600" fill="#1e293b">Read / Write Cart</text>
+
+  <!-- 3.0 -> 4.0 (Validated Cart) -->
+  <path d="M 505 505 C 640 450, 780 390, 935 350" fill="none" stroke="#1e293b" stroke-width="1.6" marker-end="url(#arrow1)"/>
+  <rect x="670" y="415" width="145" height="22" rx="3" fill="#ffffff" fill-opacity="0.96" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="742" y="430" text-anchor="middle" font-size="10" font-weight="600" fill="#1e293b">Validated Cart for Checkout</text>
+
+  <!-- Customer -> 4.0 (Address & Payment Input via upper curve) -->
+  <path d="M 180 280 C 260 215, 600 200, 935 305" fill="none" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow1)"/>
+  <rect x="490" y="210" width="165" height="20" rx="3" fill="#ffffff" fill-opacity="0.96" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="572" y="224" text-anchor="middle" font-size="9.5" font-weight="600" fill="#1e293b">Address &amp; Payment Input</text>
+
+  <!-- 4.0 <-> D4 Coupons -->
+  <path d="M 1180 300 C 1220 280, 1260 270, 1310 270" fill="none" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow1)"/>
+  <rect x="1200" y="270" width="100" height="18" rx="2" fill="#ffffff" fill-opacity="0.9" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="1250" y="283" text-anchor="middle" font-size="9" font-weight="600" fill="#1e293b">Validate Coupon</text>
+
+  <!-- 4.0 <-> D5 Addresses -->
+  <path d="M 1190 350 L 1310 350" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow1)"/>
+  <rect x="1205" y="335" width="95" height="18" rx="2" fill="#ffffff" fill-opacity="0.9" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="1252" y="348" text-anchor="middle" font-size="9" font-weight="600" fill="#1e293b">Read/Save Addr</text>
+
+  <!-- 4.0 -> 5.0 (Authorized Order Payload) -->
+  <path d="M 1060 386 L 1060 574" stroke="#1e293b" stroke-width="1.8" marker-end="url(#arrow1)"/>
+  <rect x="970" y="470" width="180" height="22" rx="3" fill="#ffffff" fill-opacity="0.96" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="1060" y="485" text-anchor="middle" font-size="10" font-weight="700" fill="#0f172a">Authorized Order Payload</text>
+
+  <!-- 5.0 -> D6 Orders -->
+  <path d="M 1190 610 L 1310 595" stroke="#1e293b" stroke-width="1.6" marker-end="url(#arrow1)"/>
+  <rect x="1210" y="585" width="85" height="18" rx="2" fill="#ffffff" fill-opacity="0.9" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="1252" y="598" text-anchor="middle" font-size="9" font-weight="600" fill="#1e293b">Save Order</text>
+
+  <!-- 5.0 -> D7 Invoices -->
+  <path d="M 1190 650 L 1310 670" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow1)"/>
+  <rect x="1205" y="662" width="95" height="18" rx="2" fill="#ffffff" fill-opacity="0.9" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="1252" y="675" text-anchor="middle" font-size="9" font-weight="600" fill="#1e293b">Write PDF Invoice</text>
+
+  <!-- 5.0 -> D2 Stock Decrement (Neatly routed above D3) -->
+  <path d="M 970 590 C 930 520, 920 420, 890 350" fill="none" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow1)"/>
+  <rect x="880" y="440" width="115" height="20" rx="2" fill="#ffffff" fill-opacity="0.96" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="937" y="454" text-anchor="middle" font-size="9" font-weight="600" fill="#1e293b">Decrement Stock</text>
+
+  <!-- 5.0 -> Customer (Order Confirm & Invoice) -->
+  <path d="M 935 640 C 650 670, 380 580, 190 375" fill="none" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow1)"/>
+  <rect x="420" y="635" width="180" height="22" rx="3" fill="#ffffff" fill-opacity="0.96" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="510" y="650" text-anchor="middle" font-size="9.5" font-weight="600" fill="#1e293b">Order Confirm &amp; Invoice PDF</text>
+
+  <!-- 5.0 -> 7.0 Trigger Notifications -->
+  <path d="M 1060 686 L 1060 906" stroke="#1e293b" stroke-width="1.6" marker-end="url(#arrow1)"/>
+  <rect x="975" y="785" width="170" height="22" rx="3" fill="#ffffff" fill-opacity="0.96" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="1060" y="800" text-anchor="middle" font-size="10" font-weight="600" fill="#1e293b">Trigger Notifications + PDF</text>
+
+  <!-- 7.0 -> D9 Notifications -->
+  <path d="M 1180 940 C 1225 905, 1265 885, 1310 875" fill="none" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow1)"/>
+  <rect x="1205" y="890" width="95" height="18" rx="2" fill="#ffffff" fill-opacity="0.9" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="1252" y="903" text-anchor="middle" font-size="9" font-weight="600" fill="#1e293b">Save In-App Alert</text>
+
+  <!-- 7.0 -> D10 WhatsApp Delivery Logs -->
+  <path d="M 1180 980 C 1225 1015, 1265 1045, 1310 1055" fill="none" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow1)"/>
+  <rect x="1210" y="1015" width="90" height="18" rx="2" fill="#ffffff" fill-opacity="0.9" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="1255" y="1028" text-anchor="middle" font-size="9" font-weight="600" fill="#1e293b">Log WhatsApp</text>
+
+  <!-- 7.0 <-> WhatsApp Web Service -->
+  <path d="M 1190 970 L 1370 970" stroke="#1e293b" stroke-width="1.6" marker-end="url(#arrow1)"/>
+  <path d="M 1370 990 L 1190 990" stroke="#1e293b" stroke-width="1.6" marker-end="url(#arrow1)"/>
+  <rect x="1225" y="968" width="115" height="18" rx="2" fill="#ffffff" fill-opacity="0.9" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="1282" y="981" text-anchor="middle" font-size="9" font-weight="600" fill="#1e293b">Send Msg / Return Ack</text>
+
+  <!-- Customer -> 6.0 Support -->
+  <path d="M 110 375 C 90 560, 160 850, 290 940" fill="none" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow1)"/>
+  <rect x="120" y="690" width="130" height="20" rx="3" fill="#ffffff" fill-opacity="0.96" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="185" y="704" text-anchor="middle" font-size="9.5" font-weight="600" fill="#1e293b">Support &amp; Returns</text>
+
+  <!-- 6.0 <-> D8 Support Tickets -->
+  <path d="M 520 950 L 680 950" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow1)"/>
+  <path d="M 680 970 L 520 970" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow1)"/>
+  <rect x="555" y="932" width="90" height="18" rx="2" fill="#ffffff" fill-opacity="0.9" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="600" y="945" text-anchor="middle" font-size="9" font-weight="600" fill="#1e293b">Read / Reply</text>
+
+  <!-- ======================================================== -->
+  <!-- ADMINISTRATOR DATA FLOWS -->
+  <!-- ======================================================== -->
+
+  <!-- Admin -> 2.0 Catalog Management (Routed cleanly along the left channel) -->
+  <path d="M 125 800 C 60 620, 60 460, 280 340" fill="none" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow1)"/>
+  <rect x="80" y="525" width="140" height="20" rx="3" fill="#ffffff" fill-opacity="0.96" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="150" y="539" text-anchor="middle" font-size="9.5" font-weight="600" fill="#1e293b">Manage Products &amp; Stock</text>
+
+  <!-- Admin -> 5.0 Update Shipment Status -->
+  <path d="M 210 840 C 450 840, 750 780, 940 670" fill="none" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow1)"/>
+  <rect x="480" y="800" width="160" height="22" rx="3" fill="#ffffff" fill-opacity="0.96" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="560" y="815" text-anchor="middle" font-size="9.5" font-weight="600" fill="#1e293b">Update Shipment Status</text>
+
+  <!-- Admin -> 6.0 Support Resolution -->
+  <path d="M 210 865 C 245 890, 280 920, 310 940" fill="none" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow1)"/>
+  <rect x="215" y="895" width="125" height="20" rx="3" fill="#ffffff" fill-opacity="0.96" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="277" y="909" text-anchor="middle" font-size="9.5" font-weight="600" fill="#1e293b">Resolve Support Ticket</text>
+
+  <!-- Academic Note Box with Multi-Line Text Wrapping -->
+  <rect x="40" y="1115" width="1520" height="60" rx="4" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="55" y="1135" font-size="11.5" font-weight="700" fill="#0f172a">Academic Decomposition Note (Gane &amp; Sarson / College Report Standards):</text>
+  <text x="55" y="1152" font-size="10.5" fill="#475569">
+    <tspan x="55" dy="0">Figure 4.3 decomposes the ShopKart application into 7 major numbered processes. Persistent data stores D1–D10 map directly to MongoDB collections, server disk cache, and browser localStorage.</tspan>
+    <tspan x="55" dy="16">Payment processing in 4.0 is simulated client-side/in-app before passing verified orders to 5.0. Invoices are generated as PDFs via PDFKit into disk store D7, and WhatsApp dispatches are logged into D10.</tspan>
+  </text>
+</svg>

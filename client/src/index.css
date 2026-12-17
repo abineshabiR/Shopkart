@@ -1,0 +1,155 @@
+:root {
+    --primary: #2563eb;
+    --primary-dark: #1d4ed8;
+    --primary-light: #eff6ff;
+    --text-primary: #0f172a;
+    --text-secondary: #334155;
+    --text-muted: #64748b;
+    --border-color: #e2e8f0;
+    --bg-page: #f8fafc;
+    --bg-card: #ffffff;
+    --bg-subtle: #f1f5f9;
+    --bg-hover: #f1f5f9;
+    --badge-bg: #e2e8f0;
+    --badge-text: #334155;
+    --card-shadow: 0 4px 16px rgba(0, 0, 0, 0.05);
+    --modal-overlay: rgba(15, 23, 42, 0.6);
+}
+
+[data-theme="dark"] {
+    --primary: #3b82f6;
+    --primary-dark: #2563eb;
+    --primary-light: #1e293b;
+    --text: #f1f5f9;
+    --text-primary: #f8fafc;
+    --text-secondary: #cbd5e1;
+    --text-muted: #94a3b8;
+    --border: #334155;
+    --border-color: #334155;
+    --background: #090d16;
+    --bg-page: #090d16;
+    --bg-card: #131b2e;
+    --bg-subtle: #19243c;
+    --bg-hover: #1e2d4a;
+    --white: #131b2e;
+    --soft-blue: #17253d;
+    --badge-bg: #1e293b;
+    --badge-text: #94a3b8;
+    --shadow: 0 14px 40px rgba(0, 0, 0, 0.4);
+    --card-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    --modal-overlay: rgba(0, 0, 0, 0.75);
+}
+
+* {
+    box-sizing: border-box;
+}
+
+html {
+    margin: 0;
+    padding: 0;
+    scroll-behavior: smooth;
+    transition: background-color 0.2s ease, color 0.2s ease;
+    overflow-x: hidden;
+}
+
+body {
+    margin: 0;
+    padding: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, "Helvetica Neue", Arial, sans-serif;
+    background: var(--bg-page);
+    color: var(--text-primary);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-x: hidden;
+}
+
+#root {
+    min-height: 100vh;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+}
+
+a {
+    text-decoration: none;
+    color: inherit;
+}
+
+button,
+input,
+textarea,
+select {
+    font-family: inherit;
+}
+
+button {
+    cursor: pointer;
+}
+
+img {
+    max-width: 100%;
+}
+
+/* Scrollbar aesthetic */
+::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+}
+
+::-webkit-scrollbar-track {
+    background: var(--bg-subtle);
+}
+
+::-webkit-scrollbar-thumb {
+    background: var(--border-color);
+    border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+    background: var(--text-muted);
+}
+
+/* ==========================================================================
+   ACCESSIBILITY & KEYBOARD NAVIGATION (WCAG 2.2 Level AA Alignment)
+   ========================================================================== */
+
+/* Visible keyboard focus indicators for interactive elements */
+:focus-visible {
+    outline: 2px solid var(--primary, #2563eb);
+    outline-offset: 2px;
+}
+
+/* Clear outline on mouse/touch clicks if not focused via keyboard */
+:focus:not(:focus-visible) {
+    outline: none;
+}
+
+/* Visually hidden screen-reader utility */
+.sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+/* Prevent text overflow clipping across all viewports */
+p, h1, h2, h3, h4, h5, h6, span {
+    overflow-wrap: break-word;
+}
+
+/* Respect user's motion preference (vestibular disorder protection) */
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation-duration: 0.001ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.001ms !important;
+        scroll-behavior: auto !important;
+    }
+}

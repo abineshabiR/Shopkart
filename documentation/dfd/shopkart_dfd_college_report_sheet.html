@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>ShopKart - Data Flow Diagrams</title>
+  <style>
+    @page { size: A4 portrait; margin: 15mm; }
+    body {
+      font-family: "Times New Roman", Times, Georgia, serif;
+      background: #ffffff;
+      color: #111111;
+      padding: 30px;
+      line-height: 1.6;
+      max-width: 900px;
+      margin: 0 auto;
+    }
+    .figure-container {
+      text-align: center;
+      margin: 25px 0 15px 0;
+    }
+    .figure-container img {
+      max-width: 100%;
+      height: auto;
+      border: 1px solid #e2e8f0;
+      border-radius: 4px;
+    }
+    .figure-caption {
+      font-size: 15px;
+      font-weight: bold;
+      text-align: center;
+      margin-top: 10px;
+      margin-bottom: 12px;
+      color: #000000;
+    }
+    .body-paragraph {
+      font-size: 14px;
+      text-align: justify;
+      margin-bottom: 25px;
+      color: #222222;
+      line-height: 1.65;
+    }
+    .page-break {
+      page-break-before: always;
+      margin-top: 40px;
+      border-top: 2px dashed #cbd5e1;
+      padding-top: 30px;
+    }
+    h1 {
+      text-align: center;
+      font-size: 22px;
+      font-weight: bold;
+      margin-bottom: 25px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+  </style>
+</head>
+<body>
+  <h1>Chapter 4: System Design &amp; Architecture</h1>
+
+  <div class="figure-container">
+    <img src="figure_4_2_dfd_level_0_context.png" alt="Figure 4.2 Level 0 DFD (Context Level)" />
+    <div class="figure-caption">Figure 4.2 – Level 0 Data Flow Diagram (Context Level)</div>
+  </div>
+
+  <p class="body-paragraph">
+    Figure 4.2 displays the Context-Level (Level 0) Data Flow Diagram for the ShopKart e-commerce platform. External entities <b>Customer</b> and <b>Administrator</b> interact directly with the central ShopKart E-Commerce System (Process 0.0), alongside the verified external <b>WhatsApp Web Service</b> integration. Customers submit registration and login credentials, browse products, manage carts and wishlists, and execute simulated checkout payments while receiving authentication tokens, real-time product catalogs, order confirmations, and PDF tax invoices. Administrators manage product inventory, issue discount coupons, update shipment progress, and resolve customer support tickets. The WhatsApp Web Service acts as an external dispatch gateway, receiving outbound authentication OTPs, order confirmation documents, and delivery alerts.
+  </p>
+
+  <div class="figure-container">
+    <img src="figure_4_3_dfd_level_1_decomposition.png" alt="Figure 4.3 Level 1 DFD (Functional Decomposition)" />
+    <div class="figure-caption">Figure 4.3 – Level 1 Data Flow Diagram (Functional Decomposition)</div>
+  </div>
+
+  <p class="body-paragraph">
+    Figure 4.3 illustrates the Level 1 functional decomposition of the ShopKart system into seven primary processes, mapping each operation to its corresponding persistent data stores in MongoDB and client local storage. Process 1.0 validates user credentials against the <i>users</i> collection (D1) and issues signed JWT tokens. Process 2.0 manages the product catalog and stock levels in <i>products</i> (D2). Process 3.0 handles client-side cart persistence via <i>localStorage</i> (D3) and wishlist synchronization. Process 4.0 performs coupon validation against <i>coupons</i> (D4) and customer address selection from <i>addresses</i> (D5) before authorizing simulated payments. Process 5.0 writes confirmed orders to <i>orders</i> (D6), restocks/decrements inventory in D2, and writes tax invoices to the disk store <i>invoices/</i> (D7). Process 6.0 handles customer inquiries through <i>supporttickets</i> (D8), while Process 7.0 records alerts in <i>notifications</i> (D9) and dispatches automated WhatsApp messages tracked in <i>whatsappdeliveries</i> (D10).
+  </p>
+
+  <div class="page-break"></div>
+
+  <div class="figure-container">
+    <img src="figure_4_4_dfd_level_2_order_processing.png" alt="Figure 4.4 Level 2 DFD (Order Processing Subsystem)" />
+    <div class="figure-caption">Figure 4.4 – Level 2 Data Flow Diagram (Order Fulfillment &amp; Invoicing Subsystem)</div>
+  </div>
+
+  <p class="body-paragraph">
+    Figure 4.4 depicts the detailed functional breakdown of the Checkout, Payment, and Fulfillment subsystem (Processes 4.0 and 5.0). Subprocess 4.1 validates active cart items against promotional discounts in <i>coupons</i> (D4). Subprocess 4.2 retrieves delivery details from <i>addresses</i> (D5) and computes dynamic shipping fees. Subprocess 4.3 performs realistic payment authorization simulation across UPI, Credit/Debit card, and Cash on Delivery methods. Upon approval, Subprocess 5.1 writes the order to MongoDB (D6) and decrements variant stock in <i>products</i> (D2). Subprocess 5.2 streams the compiled invoice to PDFKit to generate official PDF documents in <i>invoices/</i> (D7), while Subprocess 5.3 queues in-app alerts (D9) and triggers WhatsApp Web document delivery with delivery receipts logged to <i>whatsappdeliveries</i> (D10).
+  </p>
+</body>
+</html>

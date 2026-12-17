@@ -1,0 +1,34 @@
+graph LR
+    %% -------------------------------------------------------------
+    %% Figure 4.2 – Level 0 Data Flow Diagram (Context Level)
+    %% Project: ShopKart E-Commerce Web Application
+    %% -------------------------------------------------------------
+
+    classDef entity fill:#f1f5f9,stroke:#1e293b,stroke-width:2px,font-weight:bold,color:#0f172a;
+    classDef system fill:#ffffff,stroke:#0f172a,stroke-width:2.5px,font-weight:bold,color:#0f172a;
+
+    %% Entities
+    Customer["Customer<br/>(Buyer / Web Client)"]:::entity
+    Admin["Administrator<br/>(Staff / Store Admin)"]:::entity
+    WhatsApp["WhatsApp Web Service<br/>(External Gateway)"]:::entity
+
+    %% Central Process
+    System(("0.0<br/>ShopKart E-Commerce<br/>System<br/>[React + Express + MongoDB]")):::system
+
+    %% Customer Data Flows
+    Customer -->|"1. Credentials, Registration & OTP"| System
+    System -->|"2. JWT Auth Token & Customer Profile"| Customer
+    Customer -->|"3. Product Search Queries & Filters"| System
+    System -->|"4. Catalog Details, Pricing & Stock Info"| Customer
+    Customer -->|"5. Checkout Details & Simulated Payment"| System
+    System -->|"6. Order Invoices, Delivery Tracking & Alerts"| Customer
+
+    %% Administrator Data Flows
+    Admin -->|"7. Admin Credentials & Auth Request"| System
+    System -->|"8. Dashboard Metrics & Analytics Reports"| Admin
+    Admin -->|"9. Product Catalog, Orders & Coupon Updates"| System
+    System -->|"10. Orders Queue & Support Tickets"| Admin
+
+    %% WhatsApp External Service Data Flows
+    System -->|"11. Outbound OTPs, Order Confirms & PDF Invoices"| WhatsApp
+    WhatsApp -->|"12. Message Delivery Status & Session State"| System

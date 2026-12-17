@@ -1,0 +1,49 @@
+graph TD
+    %% -------------------------------------------------------------
+    %% Figure 4.4 – Level 2 Data Flow Diagram (Checkout & Order Fulfillment)
+    %% Project: ShopKart E-Commerce Web Application
+    %% -------------------------------------------------------------
+
+    classDef entity fill:#f1f5f9,stroke:#1e293b,stroke-width:2px,font-weight:bold,color:#0f172a;
+    classDef process fill:#ffffff,stroke:#0f172a,stroke-width:2px,font-weight:bold,color:#0f172a;
+    classDef datastore fill:#ffffff,stroke:#334155,stroke-width:2px,color:#0f172a;
+
+    %% Entities
+    Customer["Customer<br/>(Checkout Actor)"]:::entity
+    WhatsApp["WhatsApp Web Service<br/>(External Gateway)"]:::entity
+
+    %% Subprocesses
+    P41(("4.1<br/>Validate Cart &amp;<br/>Apply Coupon")):::process
+    P42(("4.2<br/>Address Selection &amp;<br/>Shipping Fee Calc")):::process
+    P43(("4.3<br/>Simulated Payment<br/>(UPI / Card / COD)")):::process
+    P51(("5.1<br/>Persist Order &amp;<br/>Decrement Stock")):::process
+    P52(("5.2<br/>Generate PDF Tax<br/>Invoice (PDFKit)")):::process
+    P53(("5.3<br/>Dispatch In-App &amp;<br/>WhatsApp Alerts")):::process
+
+    %% Data Stores
+    D3[("D3 | Client LocalStorage<br/>(shopkartCart)")]:::datastore
+    D4[("D4 | coupons")]:::datastore
+    D5[("D5 | addresses")]:::datastore
+    D2[("D2 | products (Stock)")]:::datastore
+    D6[("D6 | orders (MongoDB)")]:::datastore
+    D7[("D7 | invoices/ (PDF Disk)")]:::datastore
+    D9[("D9 | notifications")]:::datastore
+    D10[("D10 | whatsappdeliveries")]:::datastore
+
+    %% Subprocess Data Flows
+    Customer -->|"Active Cart Items"| P41
+    D3 -->|"Read Cart State"| P41
+    P41 <-->|"Validate Discount Code"| D4
+    P41 -->|"Discounted Subtotal"| P42
+    P42 <-->|"Retrieve / Save Address"| D5
+    P42 -->|"Shipping Fee + Grand Total"| P43
+    P43 -->|"Authorized Order Payload"| P51
+    P51 -->|"Save Order Record"| D6
+    P51 -->|"Safe Stock Decrement"| D2
+    P51 -->|"Order Data for Invoicing"| P52
+    P52 -->|"Write PDF Invoice File"| D7
+    P52 -->|"Download PDF Invoice"| Customer
+    P51 -->|"Trigger Order Notifications"| P53
+    P53 -->|"Write In-App Notification"| D9
+    P53 -->|"Log Delivery Event"| D10
+    P53 -->|"Send WhatsApp Message & PDF"| WhatsApp

@@ -1,0 +1,75 @@
+graph TD
+    %% -------------------------------------------------------------
+    %% Figure 4.3 – Level 1 Data Flow Diagram (Functional Decomposition)
+    %% Project: ShopKart E-Commerce Web Application
+    %% -------------------------------------------------------------
+
+    classDef entity fill:#f1f5f9,stroke:#1e293b,stroke-width:2px,font-weight:bold,color:#0f172a;
+    classDef process fill:#ffffff,stroke:#0f172a,stroke-width:2px,font-weight:bold,color:#0f172a;
+    classDef datastore fill:#ffffff,stroke:#334155,stroke-width:2px,color:#0f172a;
+
+    %% External Entities
+    Customer["Customer<br/>(Buyer / Web User)"]:::entity
+    Admin["Administrator<br/>(Staff / Store Admin)"]:::entity
+    WhatsApp["WhatsApp Web Service<br/>(External Gateway)"]:::entity
+
+    %% Major Processes
+    P1(("1.0<br/>User Authentication &amp;<br/>Profile Management")):::process
+    P2(("2.0<br/>Product Catalog &amp;<br/>Inventory Management")):::process
+    P3(("3.0<br/>Cart &amp; Wishlist State<br/>Management")):::process
+    P4(("4.0<br/>Checkout &amp; Simulated<br/>Payment Processing")):::process
+    P5(("5.0<br/>Order Management &amp;<br/>Invoice Generation")):::process
+    P6(("6.0<br/>Customer Support &amp;<br/>Helpdesk Service")):::process
+    P7(("7.0<br/>In-App &amp; WhatsApp<br/>Notification Dispatch")):::process
+
+    %% Data Stores (Gane & Sarson representation)
+    D1[("D1 | users / otps")]:::datastore
+    D2[("D2 | products")]:::datastore
+    D3[("D3 | Client LocalStorage<br/>(shopkartCart)")]:::datastore
+    D4[("D4 | coupons")]:::datastore
+    D5[("D5 | addresses")]:::datastore
+    D6[("D6 | orders")]:::datastore
+    D7[("D7 | invoices/ (Disk Storage)")]:::datastore
+    D8[("D8 | supporttickets")]:::datastore
+    D9[("D9 | notifications")]:::datastore
+    D10[("D10 | whatsappdeliveries")]:::datastore
+
+    %% Process 1.0 (Auth)
+    Customer -->|"Credentials & OTP"| P1
+    P1 -->|"JWT Token & User Profile"| Customer
+    P1 <-->|"Store & Verify User"| D1
+
+    %% Process 2.0 (Product Catalog)
+    Customer -->|"Search & Filter Queries"| P2
+    P2 -->|"Catalog & Dynamic Pricing"| Customer
+    P2 <-->|"Query / Update Product Data"| D2
+    Admin -->|"Manage Products & Stock"| P2
+
+    %% Process 3.0 (Cart / Wishlist)
+    Customer -->|"Cart & Wishlist Operations"| P3
+    P3 <-->|"Read / Write Local State"| D3
+    P3 -->|"Validated Cart for Checkout"| P4
+
+    %% Process 4.0 (Checkout & Simulated Payment)
+    Customer -->|"Address & Payment Input"| P4
+    P4 <-->|"Validate Coupon Rules"| D4
+    P4 <-->|"Read / Save Delivery Address"| D5
+    P4 -->|"Authorized Order Payload"| P5
+
+    %% Process 5.0 (Order & Invoicing)
+    P5 -->|"Persist Order Record"| D6
+    P5 -->|"Decrement Inventory Stock"| D2
+    P5 -->|"Write PDF Invoice Document"| D7
+    P5 -->|"Order Confirmation & PDF Invoice"| Customer
+    Admin -->|"Update Shipment Status"| P5
+    P5 -->|"Dispatch Order Events & Invoices"| P7
+
+    %% Process 6.0 (Support & Tickets)
+    Customer -->|"Support Inquiry & Chat"| P6
+    P6 <-->|"Read / Append Ticket Messages"| D8
+    Admin -->|"Resolve Support Tickets"| P6
+
+    %% Process 7.0 (Notifications & WhatsApp)
+    P7 -->|"Store In-App Notification"| D9
+    P7 -->|"Log Delivery Event"| D10
+    P7 <-->|"Send WhatsApp Document / Ack"| WhatsApp

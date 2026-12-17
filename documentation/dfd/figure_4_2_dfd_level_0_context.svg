@@ -1,0 +1,137 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720" width="1200" height="720" style="background-color: #ffffff; font-family: 'Segoe UI', Arial, sans-serif;">
+  <defs>
+    <filter id="shadow0" x="-6%" y="-6%" width="118%" height="118%">
+      <feDropShadow dx="2" dy="3" stdDeviation="2.5" flood-color="#000000" flood-opacity="0.22"/>
+    </filter>
+    <linearGradient id="entityGrad0" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#e2e5e9"/>
+    </linearGradient>
+    <marker id="arrow0" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#1e293b"/>
+    </marker>
+  </defs>
+
+  <!-- Title & Figure Subtitle -->
+  <text x="600" y="38" text-anchor="middle" font-size="22" font-weight="700" fill="#0f172a">ShopKart E-Commerce Web Application</text>
+  <text x="600" y="64" text-anchor="middle" font-size="15" font-weight="600" fill="#475569">Figure 4.2 – Level 0 Data Flow Diagram (Context Level)</text>
+
+  <!-- ======================================================== -->
+  <!-- EXTERNAL ENTITIES -->
+  <!-- ======================================================== -->
+
+  <!-- Customer Entity (Left Top) -->
+  <g filter="url(#shadow0)">
+    <rect x="50" y="140" width="180" height="90" rx="5" fill="url(#entityGrad0)" stroke="#1e293b" stroke-width="1.8"/>
+    <text x="140" y="185" text-anchor="middle" font-size="16" font-weight="700" fill="#0f172a">Customer</text>
+    <text x="140" y="206" text-anchor="middle" font-size="11.5" fill="#475569">(Buyer / Web Client)</text>
+  </g>
+
+  <!-- Administrator Entity (Left Bottom) -->
+  <g filter="url(#shadow0)">
+    <rect x="50" y="470" width="180" height="90" rx="5" fill="url(#entityGrad0)" stroke="#1e293b" stroke-width="1.8"/>
+    <text x="140" y="515" text-anchor="middle" font-size="16" font-weight="700" fill="#0f172a">Administrator</text>
+    <text x="140" y="536" text-anchor="middle" font-size="11.5" fill="#475569">(Staff / Store Admin)</text>
+  </g>
+
+  <!-- WhatsApp Web Service Entity (Right Middle) -->
+  <g filter="url(#shadow0)">
+    <rect x="960" y="295" width="190" height="95" rx="5" fill="url(#entityGrad0)" stroke="#1e293b" stroke-width="1.8"/>
+    <text x="1055" y="337" text-anchor="middle" font-size="15.5" font-weight="700" fill="#0f172a">WhatsApp Web</text>
+    <text x="1055" y="357" text-anchor="middle" font-size="15.5" font-weight="700" fill="#0f172a">Service</text>
+    <text x="1055" y="376" text-anchor="middle" font-size="11" fill="#475569">(External Gateway)</text>
+  </g>
+
+  <!-- ======================================================== -->
+  <!-- CENTRAL PROCESS 0.0 -->
+  <!-- ======================================================== -->
+  <g filter="url(#shadow0)">
+    <ellipse cx="580" cy="345" rx="165" ry="115" fill="#ffffff" stroke="#0f172a" stroke-width="2.2"/>
+    <text x="580" y="320" text-anchor="middle" font-size="19" font-weight="800" fill="#0f172a">0.0</text>
+    <text x="580" y="346" text-anchor="middle" font-size="17" font-weight="700" fill="#0f172a">ShopKart E-Commerce</text>
+    <text x="580" y="368" text-anchor="middle" font-size="17" font-weight="700" fill="#0f172a">System</text>
+    <text x="580" y="390" text-anchor="middle" font-size="11.5" fill="#64748b">(React Client + Express Backend + MongoDB)</text>
+  </g>
+
+  <!-- ======================================================== -->
+  <!-- DATA FLOWS: CUSTOMER <-> SYSTEM -->
+  <!-- ======================================================== -->
+
+  <!-- Flow 1: Auth & OTP (Customer Right -> System Top-Left) -->
+  <path d="M 230 155 C 320 135, 410 165, 465 240" fill="none" stroke="#1e293b" stroke-width="1.6" marker-end="url(#arrow0)"/>
+  <rect x="250" y="128" width="180" height="22" rx="3" fill="#ffffff" fill-opacity="0.96" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="340" y="143" text-anchor="middle" font-size="10" font-weight="600" fill="#1e293b">1. Credentials, Registration &amp; OTP</text>
+
+  <!-- Flow 2: JWT & Profile (System -> Customer Right) -->
+  <path d="M 445 265 C 385 205, 310 185, 230 175" fill="none" stroke="#1e293b" stroke-width="1.6" marker-end="url(#arrow0)"/>
+  <rect x="250" y="180" width="180" height="22" rx="3" fill="#ffffff" fill-opacity="0.96" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="340" y="195" text-anchor="middle" font-size="10" font-weight="600" fill="#1e293b">2. JWT Token &amp; Customer Profile</text>
+
+  <!-- Flow 3: Search Queries (Customer Right -> System) -->
+  <path d="M 230 200 C 290 215, 350 240, 425 285" fill="none" stroke="#1e293b" stroke-width="1.6" marker-end="url(#arrow0)"/>
+  <rect x="250" y="225" width="175" height="22" rx="3" fill="#ffffff" fill-opacity="0.96" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="337" y="240" text-anchor="middle" font-size="10" font-weight="600" fill="#1e293b">3. Product Queries &amp; Filters</text>
+
+  <!-- Flow 4: Catalog Details (System -> Customer Right) -->
+  <path d="M 418 312 C 350 280, 290 255, 230 220" fill="none" stroke="#1e293b" stroke-width="1.6" marker-end="url(#arrow0)"/>
+  <rect x="250" y="270" width="175" height="22" rx="3" fill="#ffffff" fill-opacity="0.96" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="337" y="285" text-anchor="middle" font-size="10" font-weight="600" fill="#1e293b">4. Products, Stock &amp; Pricing Info</text>
+
+  <!-- Flow 5: Checkout & Payment (Customer Bottom -> System Middle-Left) -->
+  <path d="M 180 230 C 200 310, 280 345, 415 350" fill="none" stroke="#1e293b" stroke-width="1.6" marker-end="url(#arrow0)"/>
+  <rect x="235" y="325" width="180" height="22" rx="3" fill="#ffffff" fill-opacity="0.96" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="325" y="340" text-anchor="middle" font-size="10" font-weight="600" fill="#1e293b">5. Checkout &amp; Simulated Payment</text>
+
+  <!-- Flow 6: Invoices & Tracking (System -> Customer Bottom) -->
+  <path d="M 425 380 C 310 395, 170 340, 130 230" fill="none" stroke="#1e293b" stroke-width="1.6" marker-end="url(#arrow0)"/>
+  <rect x="215" y="375" width="185" height="22" rx="3" fill="#ffffff" fill-opacity="0.96" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="307" y="390" text-anchor="middle" font-size="10" font-weight="600" fill="#1e293b">6. Invoices, Alerts &amp; Tracking</text>
+
+  <!-- ======================================================== -->
+  <!-- DATA FLOWS: ADMINISTRATOR <-> SYSTEM -->
+  <!-- ======================================================== -->
+
+  <!-- Flow 7: Admin Auth -->
+  <path d="M 230 485 C 310 470, 365 440, 425 405" fill="none" stroke="#1e293b" stroke-width="1.6" marker-end="url(#arrow0)"/>
+  <rect x="250" y="435" width="180" height="22" rx="3" fill="#ffffff" fill-opacity="0.96" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="340" y="450" text-anchor="middle" font-size="10" font-weight="600" fill="#1e293b">7. Admin Auth &amp; Operations</text>
+
+  <!-- Flow 8: Dashboard & Reports -->
+  <path d="M 445 435 C 385 480, 310 500, 230 505" fill="none" stroke="#1e293b" stroke-width="1.6" marker-end="url(#arrow0)"/>
+  <rect x="255" y="480" width="180" height="22" rx="3" fill="#ffffff" fill-opacity="0.96" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="345" y="495" text-anchor="middle" font-size="10" font-weight="600" fill="#1e293b">8. Dashboard &amp; Analytics Reports</text>
+
+  <!-- Flow 9: Product & Order Updates -->
+  <path d="M 230 530 C 315 550, 400 525, 475 450" fill="none" stroke="#1e293b" stroke-width="1.6" marker-end="url(#arrow0)"/>
+  <rect x="260" y="525" width="195" height="22" rx="3" fill="#ffffff" fill-opacity="0.96" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="357" y="540" text-anchor="middle" font-size="10" font-weight="600" fill="#1e293b">9. Product, Order &amp; Coupon Updates</text>
+
+  <!-- Flow 10: Orders Queue & Support -->
+  <path d="M 505 460 C 445 565, 335 580, 225 550" fill="none" stroke="#1e293b" stroke-width="1.6" marker-end="url(#arrow0)"/>
+  <rect x="265" y="570" width="185" height="22" rx="3" fill="#ffffff" fill-opacity="0.96" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="357" y="585" text-anchor="middle" font-size="10" font-weight="600" fill="#1e293b">10. Orders Queue &amp; Support Tickets</text>
+
+  <!-- ======================================================== -->
+  <!-- DATA FLOWS: SYSTEM <-> WHATSAPP WEB SERVICE -->
+  <!-- ======================================================== -->
+
+  <!-- Flow 11: System -> WhatsApp -->
+  <path d="M 745 325 C 810 300, 885 305, 960 320" fill="none" stroke="#1e293b" stroke-width="1.6" marker-end="url(#arrow0)"/>
+  <rect x="780" y="290" width="160" height="22" rx="3" fill="#ffffff" fill-opacity="0.96" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="860" y="305" text-anchor="middle" font-size="10" font-weight="600" fill="#1e293b">11. OTPs, Confirms &amp; PDF</text>
+
+  <!-- Flow 12: WhatsApp -> System -->
+  <path d="M 960 365 C 885 380, 820 375, 745 355" fill="none" stroke="#1e293b" stroke-width="1.6" marker-end="url(#arrow0)"/>
+  <rect x="780" y="370" width="160" height="22" rx="3" fill="#ffffff" fill-opacity="0.96" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="860" y="385" text-anchor="middle" font-size="10" font-weight="600" fill="#1e293b">12. Delivery Ack &amp; Status</text>
+
+  <!-- Academic Note Box with Multi-Line Text Wrapping -->
+  <rect x="50" y="625" width="1100" height="68" rx="4" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="65" y="647" font-size="11.5" font-weight="700" fill="#0f172a">Academic Boundary &amp; Implementation Integrity Note:</text>
+  <text x="65" y="665" font-size="10.5" fill="#475569">
+    <tspan x="65" dy="0">Figure 4.2 presents the Context Level (Level 0) Data Flow Diagram for ShopKart. Customer and Administrator act as primary external entities.</tspan>
+    <tspan x="65" dy="16">WhatsApp Web Service represents the external messaging integration via Puppeteer and LocalAuth. Internal data stores (MongoDB collections,</tspan>
+    <tspan x="65" dy="16">browser localStorage, server disk PDF invoices) are completely encapsulated within Process 0.0.</tspan>
+  </text>
+</svg>

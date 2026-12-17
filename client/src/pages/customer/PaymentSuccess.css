@@ -1,0 +1,206 @@
+/* =========================================================
+   PAYMENT SUCCESS PAGE STYLES
+========================================================= */
+
+.payment-result-page {
+    width: 100%;
+    min-height: 100vh;
+    background: var(--bg-page, #f8fafc);
+    color: var(--text-primary, #0f172a);
+    display: flex;
+    flex-direction: column;
+}
+
+.payment-result-container {
+    flex: 1;
+    width: min(720px, calc(100% - 32px));
+    margin: 40px auto 60px;
+}
+
+.payment-success-card {
+    background: var(--bg-card, #ffffff);
+    border: 1px solid var(--border-color, #e2e8f0);
+    border-radius: 20px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.05);
+    padding: 40px 36px;
+    text-align: center;
+}
+
+.success-icon-badge {
+    width: 72px;
+    height: 72px;
+    border-radius: 50%;
+    background: #dcfce7;
+    color: #16a34a;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin: 0 auto 20px;
+    animation: successPop 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+[data-theme="dark"] .success-icon-badge {
+    background: #14532d;
+    color: #4ade80;
+}
+
+@keyframes successPop {
+    0% {
+        transform: scale(0.6);
+        opacity: 0;
+    }
+    70% {
+        transform: scale(1.1);
+    }
+    100% {
+        transform: scale(1);
+        opacity: 1;
+    }
+}
+
+.payment-success-card h1 {
+    font-size: 26px;
+    font-weight: 800;
+    margin: 0 0 8px;
+    color: var(--text-primary, #0f172a);
+    letter-spacing: -0.02em;
+}
+
+.payment-success-card .subtitle {
+    font-size: 14.5px;
+    color: var(--text-muted, #64748b);
+    margin: 0 0 24px;
+}
+
+/* Demo simulation indicator banner */
+.payment-simulation-banner {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    font-weight: 600;
+    padding: 6px 14px;
+    border-radius: 20px;
+    background: #fefce8;
+    color: #854d0e;
+    border: 1px solid #fde047;
+    margin-bottom: 28px;
+}
+
+[data-theme="dark"] .payment-simulation-banner {
+    background: #272305;
+    color: #fef08a;
+    border-color: #854d0e;
+}
+
+/* Receipt Details Box */
+.payment-receipt-grid {
+    background: var(--bg-subtle, #f8fafc);
+    border: 1px solid var(--border-color, #e2e8f0);
+    border-radius: 14px;
+    padding: 20px 24px;
+    margin-bottom: 28px;
+    text-align: left;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.receipt-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 13.5px;
+}
+
+.receipt-label {
+    color: var(--text-muted, #64748b);
+}
+
+.receipt-value {
+    font-weight: 700;
+    color: var(--text-primary, #0f172a);
+}
+
+.receipt-value.amount {
+    font-size: 18px;
+    color: var(--primary, #2563eb);
+}
+
+.receipt-status-pill {
+    padding: 2px 10px;
+    border-radius: 20px;
+    font-size: 12px;
+    font-weight: 700;
+    background: #dcfce7;
+    color: #15803d;
+}
+
+/* Action Buttons */
+.payment-success-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.payment-action-primary {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    height: 48px;
+    border-radius: 10px;
+    background: var(--primary, #2563eb);
+    color: #ffffff;
+    font-size: 14.5px;
+    font-weight: 700;
+    text-decoration: none;
+    transition: all 0.2s ease;
+}
+
+.payment-action-primary:hover {
+    background: var(--primary-dark, #1d4ed8);
+    transform: translateY(-1px);
+}
+
+.payment-action-secondary-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+}
+
+.payment-action-secondary {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 44px;
+    border-radius: 10px;
+    background: var(--bg-card, #ffffff);
+    border: 1.5px solid var(--border-color, #cbd5e1);
+    color: var(--text-primary, #0f172a);
+    font-size: 13.5px;
+    font-weight: 600;
+    text-decoration: none;
+    transition: all 0.2s ease;
+}
+
+.payment-action-secondary:hover {
+    background: var(--bg-subtle, #f1f5f9);
+    border-color: var(--primary, #2563eb);
+    color: var(--primary, #2563eb);
+}
+
+@media (max-width: 640px) {
+    .payment-result-container {
+        margin: 20px auto 40px;
+    }
+
+    .payment-success-card {
+        padding: 28px 20px;
+    }
+
+    .payment-action-secondary-row {
+        grid-template-columns: 1fr;
+    }
+}

@@ -1,0 +1,23 @@
+# Dependency directories
+node_modules/
+
+# Environment variables & secrets (CRITICAL)
+.env
+.env.*
+!.env.example
+
+# WhatsApp LocalAuth session tokens and cache (CRITICAL)
+.wwebjs_auth/
+.wwebjs_cache/
+
+# Generated customer tax invoices
+invoices/*.pdf
+!invoices/.gitkeep
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# Backup files
+*.bak

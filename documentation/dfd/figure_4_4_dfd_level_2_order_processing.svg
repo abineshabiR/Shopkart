@@ -1,0 +1,217 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 930" width="1440" height="930" style="background-color: #ffffff; font-family: 'Segoe UI', Arial, sans-serif;">
+  <defs>
+    <filter id="shadow2" x="-6%" y="-6%" width="118%" height="118%">
+      <feDropShadow dx="2" dy="3" stdDeviation="2.5" flood-color="#000000" flood-opacity="0.22"/>
+    </filter>
+    <linearGradient id="entityGrad2" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#e2e5e9"/>
+    </linearGradient>
+    <marker id="arrow2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#1e293b"/>
+    </marker>
+  </defs>
+
+  <!-- Title & Figure Subtitle -->
+  <text x="720" y="38" text-anchor="middle" font-size="22" font-weight="700" fill="#0f172a">ShopKart E-Commerce Web Application</text>
+  <text x="720" y="64" text-anchor="middle" font-size="15" font-weight="600" fill="#475569">Figure 4.4 – Level 2 Data Flow Diagram (Process 4.0 &amp; 5.0 Order Fulfillment Subsystem)</text>
+
+  <!-- Entities -->
+  <g filter="url(#shadow2)">
+    <rect x="40" y="160" width="160" height="85" rx="5" fill="url(#entityGrad2)" stroke="#1e293b" stroke-width="1.8"/>
+    <text x="120" y="202" text-anchor="middle" font-size="15.5" font-weight="700" fill="#0f172a">Customer</text>
+    <text x="120" y="222" text-anchor="middle" font-size="11" fill="#475569">(Checkout Actor)</text>
+  </g>
+
+  <g filter="url(#shadow2)">
+    <rect x="1220" y="660" width="170" height="85" rx="5" fill="url(#entityGrad2)" stroke="#1e293b" stroke-width="1.8"/>
+    <text x="1305" y="698" text-anchor="middle" font-size="14.5" font-weight="700" fill="#0f172a">WhatsApp Web</text>
+    <text x="1305" y="718" text-anchor="middle" font-size="14.5" font-weight="700" fill="#0f172a">Service</text>
+    <text x="1305" y="736" text-anchor="middle" font-size="10.5" fill="#475569">(External Gateway)</text>
+  </g>
+
+  <!-- Subprocesses -->
+  <!-- 4.1 Validate Cart & Apply Coupon -->
+  <g filter="url(#shadow2)">
+    <ellipse cx="360" cy="200" rx="110" ry="50" fill="#ffffff" stroke="#0f172a" stroke-width="2"/>
+    <text x="360" y="186" text-anchor="middle" font-size="15" font-weight="800" fill="#0f172a">4.1</text>
+    <text x="360" y="206" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">Validate Cart &amp;</text>
+    <text x="360" y="224" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">Apply Coupon</text>
+  </g>
+
+  <!-- 4.2 Select Delivery Address -->
+  <g filter="url(#shadow2)">
+    <ellipse cx="680" cy="200" rx="110" ry="50" fill="#ffffff" stroke="#0f172a" stroke-width="2"/>
+    <text x="680" y="186" text-anchor="middle" font-size="15" font-weight="800" fill="#0f172a">4.2</text>
+    <text x="680" y="206" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">Address Selection &amp;</text>
+    <text x="680" y="224" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">Shipping Fee Calc</text>
+  </g>
+
+  <!-- 4.3 Simulated Payment Execution -->
+  <g filter="url(#shadow2)">
+    <ellipse cx="1020" cy="200" rx="115" ry="50" fill="#ffffff" stroke="#0f172a" stroke-width="2"/>
+    <text x="1020" y="186" text-anchor="middle" font-size="15" font-weight="800" fill="#0f172a">4.3</text>
+    <text x="1020" y="206" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">Simulated Payment</text>
+    <text x="1020" y="224" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">(UPI / Card / COD)</text>
+  </g>
+
+  <!-- 5.1 Persist Order & Decrement Stock -->
+  <g filter="url(#shadow2)">
+    <ellipse cx="1020" cy="450" rx="115" ry="52" fill="#ffffff" stroke="#0f172a" stroke-width="2"/>
+    <text x="1020" y="434" text-anchor="middle" font-size="15" font-weight="800" fill="#0f172a">5.1</text>
+    <text x="1020" y="454" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">Persist Order &amp;</text>
+    <text x="1020" y="472" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">Decrement Stock</text>
+  </g>
+
+  <!-- 5.2 Generate PDF Invoice -->
+  <g filter="url(#shadow2)">
+    <ellipse cx="680" cy="550" rx="110" ry="50" fill="#ffffff" stroke="#0f172a" stroke-width="2"/>
+    <text x="680" y="536" text-anchor="middle" font-size="15" font-weight="800" fill="#0f172a">5.2</text>
+    <text x="680" y="556" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">Generate PDF Tax</text>
+    <text x="680" y="574" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">Invoice (PDFKit)</text>
+  </g>
+
+  <!-- 5.3 Dispatch In-App & WhatsApp Alerts -->
+  <g filter="url(#shadow2)">
+    <ellipse cx="1020" cy="700" rx="115" ry="52" fill="#ffffff" stroke="#0f172a" stroke-width="2"/>
+    <text x="1020" y="684" text-anchor="middle" font-size="15" font-weight="800" fill="#0f172a">5.3</text>
+    <text x="1020" y="704" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">Dispatch In-App &amp;</text>
+    <text x="1020" y="722" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">WhatsApp Alerts</text>
+  </g>
+
+  <!-- Data Stores -->
+  <!-- D3 LocalStorage -->
+  <g filter="url(#shadow2)">
+    <rect x="270" y="85" width="40" height="40" fill="#e2e8f0" stroke="#1e293b" stroke-width="1.6"/>
+    <text x="290" y="110" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a">D3</text>
+    <path d="M 310 85 L 440 85 M 310 125 L 440 125" stroke="#1e293b" stroke-width="1.6" fill="none"/>
+    <rect x="310" y="86" width="130" height="38" fill="#ffffff"/>
+    <text x="320" y="110" font-size="11" font-weight="600" fill="#0f172a">shopkartCart</text>
+  </g>
+
+  <!-- D4 coupons -->
+  <g filter="url(#shadow2)">
+    <rect x="270" y="300" width="40" height="40" fill="#e2e8f0" stroke="#1e293b" stroke-width="1.6"/>
+    <text x="290" y="325" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a">D4</text>
+    <path d="M 310 300 L 440 300 M 310 340 L 440 340" stroke="#1e293b" stroke-width="1.6" fill="none"/>
+    <rect x="310" y="301" width="130" height="38" fill="#ffffff"/>
+    <text x="320" y="325" font-size="11" font-weight="600" fill="#0f172a">coupons</text>
+  </g>
+
+  <!-- D5 addresses -->
+  <g filter="url(#shadow2)">
+    <rect x="610" y="85" width="40" height="40" fill="#e2e8f0" stroke="#1e293b" stroke-width="1.6"/>
+    <text x="630" y="110" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a">D5</text>
+    <path d="M 650 85 L 780 85 M 650 125 L 780 125" stroke="#1e293b" stroke-width="1.6" fill="none"/>
+    <rect x="650" y="86" width="130" height="38" fill="#ffffff"/>
+    <text x="660" y="110" font-size="11" font-weight="600" fill="#0f172a">addresses</text>
+  </g>
+
+  <!-- D2 products -->
+  <g filter="url(#shadow2)">
+    <rect x="1240" y="360" width="40" height="40" fill="#e2e8f0" stroke="#1e293b" stroke-width="1.6"/>
+    <text x="1260" y="385" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a">D2</text>
+    <path d="M 1280 360 L 1410 360 M 1280 400 L 1410 400" stroke="#1e293b" stroke-width="1.6" fill="none"/>
+    <rect x="1280" y="361" width="130" height="38" fill="#ffffff"/>
+    <text x="1290" y="385" font-size="11" font-weight="600" fill="#0f172a">products (Stock)</text>
+  </g>
+
+  <!-- D6 orders -->
+  <g filter="url(#shadow2)">
+    <rect x="1240" y="460" width="40" height="40" fill="#e2e8f0" stroke="#1e293b" stroke-width="1.6"/>
+    <text x="1260" y="485" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a">D6</text>
+    <path d="M 1280 460 L 1410 460 M 1280 500 L 1410 500" stroke="#1e293b" stroke-width="1.6" fill="none"/>
+    <rect x="1280" y="461" width="130" height="38" fill="#ffffff"/>
+    <text x="1290" y="485" font-size="11" font-weight="600" fill="#0f172a">orders (MongoDB)</text>
+  </g>
+
+  <!-- D7 invoices/ -->
+  <g filter="url(#shadow2)">
+    <rect x="250" y="530" width="40" height="40" fill="#e2e8f0" stroke="#1e293b" stroke-width="1.6"/>
+    <text x="270" y="555" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a">D7</text>
+    <path d="M 290 530 L 460 530 M 290 570 L 460 570" stroke="#1e293b" stroke-width="1.6" fill="none"/>
+    <rect x="290" y="531" width="170" height="38" fill="#ffffff"/>
+    <text x="300" y="555" font-size="11" font-weight="600" fill="#0f172a">invoices/ (PDF Disk)</text>
+  </g>
+
+  <!-- D9 notifications -->
+  <g filter="url(#shadow2)">
+    <rect x="740" y="770" width="40" height="40" fill="#e2e8f0" stroke="#1e293b" stroke-width="1.6"/>
+    <text x="760" y="795" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a">D9</text>
+    <path d="M 780 770 L 930 770 M 780 810 L 930 810" stroke="#1e293b" stroke-width="1.6" fill="none"/>
+    <rect x="780" y="771" width="150" height="38" fill="#ffffff"/>
+    <text x="790" y="795" font-size="11" font-weight="600" fill="#0f172a">notifications</text>
+  </g>
+
+  <!-- Connectors -->
+  <!-- Customer -> 4.1 -->
+  <path d="M 200 200 L 250 200" stroke="#1e293b" stroke-width="1.6" marker-end="url(#arrow2)"/>
+  <rect x="195" y="180" width="55" height="18" fill="#ffffff"/>
+  <text x="222" y="193" text-anchor="middle" font-size="9.5" font-weight="600" fill="#1e293b">Cart Items</text>
+
+  <!-- D3 -> 4.1 -->
+  <path d="M 360 125 L 360 150" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow2)"/>
+
+  <!-- D4 <-> 4.1 -->
+  <path d="M 360 250 L 360 300" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow2)"/>
+
+  <!-- 4.1 -> 4.2 -->
+  <path d="M 470 200 L 570 200" stroke="#1e293b" stroke-width="1.6" marker-end="url(#arrow2)"/>
+  <rect x="475" y="185" width="90" height="18" rx="2" fill="#ffffff" fill-opacity="0.9" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="520" y="198" text-anchor="middle" font-size="9" font-weight="600" fill="#1e293b">Discount Total</text>
+
+  <!-- D5 <-> 4.2 -->
+  <path d="M 680 125 L 680 150" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow2)"/>
+
+  <!-- 4.2 -> 4.3 -->
+  <path d="M 790 200 L 905 200" stroke="#1e293b" stroke-width="1.6" marker-end="url(#arrow2)"/>
+  <rect x="795" y="185" width="105" height="18" rx="2" fill="#ffffff" fill-opacity="0.9" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="847" y="198" text-anchor="middle" font-size="9" font-weight="600" fill="#1e293b">Shipping + Final Due</text>
+
+  <!-- 4.3 -> 5.1 -->
+  <path d="M 1020 250 L 1020 398" stroke="#1e293b" stroke-width="1.8" marker-end="url(#arrow2)"/>
+  <rect x="935" y="315" width="170" height="22" rx="3" fill="#ffffff" fill-opacity="0.96" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="1020" y="330" text-anchor="middle" font-size="10" font-weight="700" fill="#0f172a">Authorized Order Payload</text>
+
+  <!-- 5.1 -> D6 -->
+  <path d="M 1135 460 L 1240 475" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow2)"/>
+  <text x="1160" y="458" font-size="9.5" font-weight="600" fill="#1e293b">Save Order</text>
+
+  <!-- 5.1 -> D2 -->
+  <path d="M 1115 420 C 1150 395, 1190 380, 1240 375" fill="none" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow2)"/>
+  <text x="1160" y="388" font-size="9.5" font-weight="600" fill="#1e293b">Stock Decr</text>
+
+  <!-- 5.1 -> 5.2 -->
+  <path d="M 940 480 C 860 520, 810 535, 785 545" fill="none" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow2)"/>
+  <text x="840" y="525" font-size="9.5" font-weight="600" fill="#1e293b">Order Data for PDF</text>
+
+  <!-- 5.2 -> D7 -->
+  <path d="M 570 550 L 460 550" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow2)"/>
+  <text x="490" y="542" font-size="9.5" font-weight="600" fill="#1e293b">Save PDF File</text>
+
+  <!-- 5.2 -> Customer Invoice -->
+  <path d="M 610 575 C 460 620, 260 550, 140 245" fill="none" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow2)"/>
+  <rect x="230" y="440" width="140" height="20" rx="3" fill="#ffffff" fill-opacity="0.96" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="300" y="454" text-anchor="middle" font-size="9.5" font-weight="600" fill="#1e293b">Download Tax Invoice</text>
+
+  <!-- 5.1 -> 5.3 -->
+  <path d="M 1020 502 L 1020 648" stroke="#1e293b" stroke-width="1.6" marker-end="url(#arrow2)"/>
+  <text x="1025" y="575" font-size="9.5" font-weight="600" fill="#1e293b">Trigger Alert</text>
+
+  <!-- 5.3 -> D9 -->
+  <path d="M 940 735 C 880 760, 840 770, 780 780" fill="none" stroke="#1e293b" stroke-width="1.5" marker-end="url(#arrow2)"/>
+
+  <!-- 5.3 -> WhatsApp Web Service -->
+  <path d="M 1135 700 L 1220 700" stroke="#1e293b" stroke-width="1.6" marker-end="url(#arrow2)"/>
+  <text x="1150" y="692" font-size="9.5" font-weight="600" fill="#1e293b">Send PDF + Msg</text>
+
+  <!-- Academic Note Box with Multi-Line Text Wrapping -->
+  <rect x="40" y="845" width="1360" height="60" rx="4" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="55" y="865" font-size="11.5" font-weight="700" fill="#0f172a">Subsystem Decomposition Explanation:</text>
+  <text x="55" y="882" font-size="10.5" fill="#475569">
+    <tspan x="55" dy="0">Figure 4.4 illustrates the granular execution of ShopKart's checkout sequence. Client-side state in shopkartCart is combined with coupon discount logic (4.1)</tspan>
+    <tspan x="55" dy="16">and delivery calculation (4.2). Simulated payment (4.3) feeds the backend order processor (5.1), which restocks/decrements inventory in MongoDB,</tspan>
+    <tspan x="55" dy="16">triggers PDF invoice generation via PDFKit (5.2), and invokes WhatsApp Web dispatch with the generated PDF attachment (5.3).</tspan>
+  </text>
+</svg>
