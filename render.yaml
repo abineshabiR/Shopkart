@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: shopkart-backend
+    runtime: node
+    plan: free
+    rootDir: server
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "5000"
+      - key: ENABLE_WHATSAPP
+        value: "false"
+      - key: ALLOW_CLOUDFLARE_PAGES
+        value: "true"
+      - key: MONGO_URI
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: PAYMENT_WEBHOOK_SECRET
+        generateValue: true
+      - key: CLIENT_URL
+        sync: false

@@ -143,7 +143,7 @@ export function clearProductsCache() {
     productsCache = null;
 }
 
-async function fetchJsonWithRetry(url, timeoutMs = 12000, retries = 1) {
+async function fetchJsonWithRetry(url, timeoutMs = 45000, retries = 2) {
     let lastError = null;
     for (let attempt = 0; attempt <= retries; attempt++) {
         const controller = new AbortController();
@@ -172,7 +172,7 @@ async function fetchJsonWithRetry(url, timeoutMs = 12000, retries = 1) {
                 throw err;
             }
             if (attempt < retries) {
-                await new Promise((r) => setTimeout(r, 700));
+                await new Promise((r) => setTimeout(r, 1200));
             }
         }
     }
@@ -188,7 +188,7 @@ export async function getProducts(forceRefresh = false) {
     if (productsCache && !forceRefresh) {
         // Trigger background re-validation only when no fetch is already running
         if (!inFlightProductsPromise) {
-            inFlightProductsPromise = fetchJsonWithRetry(API_BASE, 12000, 0)
+            inFlightProductsPromise = fetchJsonWithRetry(API_BASE, 45000, 1)
                 .then((data) => {
                     if (Array.isArray(data?.products)) {
                         productsCache = data.products.map(normalizeProduct);
@@ -207,7 +207,7 @@ export async function getProducts(forceRefresh = false) {
         return inFlightProductsPromise;
     }
 
-    inFlightProductsPromise = fetchJsonWithRetry(API_BASE, 12000, 1)
+    inFlightProductsPromise = fetchJsonWithRetry(API_BASE, 45000, 2)
         .then((data) => {
             const normalized = Array.isArray(data?.products)
                 ? data.products.map(normalizeProduct)
@@ -232,7 +232,7 @@ export async function getProducts(forceRefresh = false) {
 export async function getProduct(
     id
 ) {
-    const data = await fetchJsonWithRetry(`${API_BASE}/${encodeURIComponent(id)}`, 10000, 1);
+    const data = await fetchJsonWithRetry(`${API_BASE}/${encodeURIComponent(id)}`, 45000, 2);
 
     if (!data?.product) {
         throw new Error(data?.message || "Product not found");

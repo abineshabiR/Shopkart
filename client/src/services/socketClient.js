@@ -109,7 +109,7 @@ export function getSupportSocket(role = "customer") {
         reconnectionAttempts: Infinity,
         reconnectionDelay: 1000,
         reconnectionDelayMax: 5000,
-        timeout: 10000,
+        timeout: 30000,
     });
 
     activeTokens[normalizedRole] = token;

@@ -28,17 +28,45 @@ const allowedOrigins = [
     "http://localhost:3000",
     "http://127.0.0.1:5173",
     "http://127.0.0.1:3000",
-    ...(process.env.CLIENT_URL ? process.env.CLIENT_URL.split(",").map((u) => u.trim()) : []),
+    ...(process.env.CLIENT_URL
+        ? process.env.CLIENT_URL.split(",").map((u) => u.trim().replace(/\/+$/, "")).filter(Boolean)
+        : []),
 ];
+
+const pagesPreviewPatterns = allowedOrigins
+    .map((u) => {
+        try {
+            const parsed = new URL(u);
+            if (parsed.hostname.endsWith(".pages.dev")) {
+                const escapedHost = parsed.hostname.replace(/\./g, "\\.");
+                return new RegExp(`^https:\\/\\/(?:[a-z0-9-]+\\.)*${escapedHost}$`, "i");
+            }
+        } catch {
+            // ignore non-URL entries such as "*"
+        }
+        return null;
+    })
+    .filter(Boolean);
 
 const isAllowedOrigin = (origin) => {
     if (!origin) return true;
-    if (allowedOrigins.includes(origin) || allowedOrigins.includes("*")) {
+    const normalizedOrigin = String(origin).trim().replace(/\/+$/, "");
+    if (allowedOrigins.includes(normalizedOrigin) || allowedOrigins.includes("*")) {
+        return true;
+    }
+    if (pagesPreviewPatterns.some((pattern) => pattern.test(normalizedOrigin))) {
+        return true;
+    }
+    // Optional Cloudflare Pages (*.pages.dev) support for zero-cost preview/production origins
+    if (
+        process.env.ALLOW_CLOUDFLARE_PAGES === "true" &&
+        /^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.pages\.dev$/i.test(normalizedOrigin)
+    ) {
         return true;
     }
     // Match local network development origins (e.g., http://192.168.0.104:5173, http://10.x.x.x, http://172.16-31.x.x)
     const localNetworkRegex = /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)(?::\d+)?$/;
-    if (localNetworkRegex.test(origin)) {
+    if (localNetworkRegex.test(normalizedOrigin)) {
         return true;
     }
     // In development only (when CLIENT_URL is not explicitly configured), allow the origin
@@ -119,11 +147,18 @@ const server = app.listen(PORT, "0.0.0.0", () => {
     console.log(`Network: http://0.0.0.0:${PORT}`);
     console.log("================================");
 
-    // Start WhatsApp in the same backend process so /api/whatsapp/status reflects it.
-    // A valid saved LocalAuth session reconnects; otherwise a QR appears in this terminal.
-    startWhatsApp().catch((error) => {
-        console.error("WhatsApp startup failed; API server will remain available:", error.message);
-    });
+    // Start WhatsApp only when enabled (disabled automatically if ENABLE_WHATSAPP=false or on Render Free by default)
+    const shouldStartWhatsApp =
+        process.env.ENABLE_WHATSAPP === "true" ||
+        (process.env.ENABLE_WHATSAPP !== "false" && process.env.RENDER !== "true");
+
+    if (shouldStartWhatsApp) {
+        startWhatsApp().catch((error) => {
+            console.error("WhatsApp startup failed; API server will remain available:", error.message);
+        });
+    } else {
+        console.log("WhatsApp Web startup skipped (ENABLE_WHATSAPP=false or Render ephemeral runtime). API server ready.");
+    }
 });
 
 // Initialize Socket.IO for real-time customer support chat synchronization
