@@ -8,15 +8,37 @@
  * without hardcoding IP addresses or routing requests to the phone's localhost.
  */
 
+const isLocalHostName = (host) =>
+    host === "localhost" || host === "127.0.0.1" || host === "::1";
+
 const getApiBaseUrl = () => {
-    // 1. Explicit environment variable takes precedence (production hosting / custom config)
-    if (import.meta.env.VITE_API_URL) {
-        return import.meta.env.VITE_API_URL;
+    const browserHost =
+        typeof window !== "undefined" && window.location?.hostname
+            ? window.location.hostname
+            : "";
+    const browserProtocol =
+        typeof window !== "undefined" && window.location?.protocol === "https:"
+            ? "https:"
+            : "http:";
+
+    // 1. Explicit environment variable takes precedence, EXCEPT rewrite localhost -> LAN host on remote/mobile devices
+    const envUrl = import.meta.env.VITE_API_URL ? String(import.meta.env.VITE_API_URL).trim() : "";
+    if (envUrl) {
+        try {
+            const parsed = new URL(envUrl);
+            if (browserHost && !isLocalHostName(browserHost) && isLocalHostName(parsed.hostname)) {
+                parsed.hostname = browserHost;
+                return parsed.toString().replace(/\/+$/, "");
+            }
+            return envUrl.replace(/\/+$/, "");
+        } catch {
+            return envUrl;
+        }
     }
 
-    // 2. In browser environments, connect to backend port 5000 on the same host
-    if (typeof window !== "undefined" && window.location?.hostname) {
-        return `http://${window.location.hostname}:5000`;
+    // 2. In browser environments, connect to backend port 5000 on the same host (localhost on desktop, LAN IP on mobile)
+    if (browserHost) {
+        return `${browserProtocol}//${browserHost}:5000`;
     }
 
     // 3. Fallback for SSR / Node environments

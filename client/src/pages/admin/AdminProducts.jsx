@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import initialProducts from "../../data/products";
 import API_BASE_URL from "../../config/api";
 import { clearProductsCache } from "../../api/products";
-import { deleteProductOnServer } from "../../utils_admin";
+import { deleteProductOnServer, getAdminAuthHeader } from "../../utils_admin";
 
 const emptyProduct = {
     title: "",
@@ -458,20 +458,26 @@ function AdminProducts() {
 
                 const res = await fetch(`${API_BASE_URL}/api/products/${encodeURIComponent(serverId)}`, {
                     method: "PUT",
-                    headers: { "Content-Type": "application/json" },
+                    headers: {
+                        "Content-Type": "application/json",
+                        ...getAdminAuthHeader()
+                    },
                     body: JSON.stringify(preparedProduct)
                 });
 
-                if (res.ok) {
-                    clearProductsCache();
-                    window.dispatchEvent(new Event("shopkart-products-updated"));
+                const resData = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    throw new Error(resData.message || `Server returned ${res.status} while updating product`);
                 }
+                const savedProd = resData.product || preparedProduct;
+                clearProductsCache();
+                window.dispatchEvent(new Event("shopkart-products-updated"));
 
                 const updatedProducts = products.map((product) => {
                     if (String(product.id) === String(editingId) || String(product._id) === String(editingId)) {
                         return {
                             ...product,
-                            ...preparedProduct
+                            ...savedProd
                         };
                     }
                     return product;
@@ -483,27 +489,28 @@ function AdminProducts() {
                     message: `Product "${preparedProduct.title}" updated successfully in MongoDB!`
                 });
             } else {
-                let savedProduct = null;
                 const res = await fetch(`${API_BASE_URL}/api/products`, {
                     method: "POST",
-                    headers: { "Content-Type": "application/json" },
+                    headers: {
+                        "Content-Type": "application/json",
+                        ...getAdminAuthHeader()
+                    },
                     body: JSON.stringify(preparedProduct)
                 });
 
-                if (res.ok) {
-                    const data = await res.json();
-                    savedProduct = data.product;
-                    clearProductsCache();
-                    window.dispatchEvent(new Event("shopkart-products-updated"));
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    throw new Error(data.message || `Server returned ${res.status} while creating product`);
                 }
-
-                const newProduct = savedProduct || {
+                const savedProduct = data.product || {
                     ...preparedProduct,
                     id: Date.now(),
                     createdAt: new Date().toISOString()
                 };
+                clearProductsCache();
+                window.dispatchEvent(new Event("shopkart-products-updated"));
 
-                setProducts([newProduct, ...products]);
+                setProducts([savedProduct, ...products]);
                 setAlertFeedback({
                     type: "success",
                     message: `Product "${preparedProduct.title}" created successfully in MongoDB!`

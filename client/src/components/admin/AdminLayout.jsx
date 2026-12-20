@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import API_BASE_URL from "../../config/api";
-import { subscribeToAllChats } from "../../services/customerServiceChat";
+import { subscribeToAllChats, subscribeToAdminSupportQueue, fetchBackendTickets } from "../../services/customerServiceChat";
+import { getRoleAuthToken, getSupportSocket } from "../../services/socketClient";
 import {
     NavLink,
     Outlet,
@@ -96,8 +97,8 @@ const getStoredPendingCounts = () => {
         );
         const pendingReqs = Array.isArray(requests)
             ? requests.filter(
-                  (r) => r.status === "Waiting for Admin" || !r.adminRead
-              ).length
+                (r) => r.status === "Waiting for Admin" || !r.adminRead
+            ).length
             : 0;
 
         return { unread, pendingReqs };
@@ -148,8 +149,8 @@ const resolveRouteInfo = (pathname) => {
                     subLabel = rest.includes("edit")
                         ? "Edit"
                         : rest.includes("new")
-                        ? "Create"
-                        : "Details";
+                            ? "Create"
+                            : "Details";
                 }
                 return {
                     name: item.name,
@@ -171,15 +172,13 @@ function AdminLayout() {
     const [supportPendingCount, setSupportPendingCount] = useState(() => getStoredPendingCounts().pendingReqs);
     const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
     const [profileMenuOpen, setProfileMenuOpen] = useState(false);
-    const [currentPath, setCurrentPath] = useState(location.pathname);
     const profileRef = useRef(null);
 
     // Close drawers and dropdowns on location changes
-    if (location.pathname !== currentPath) {
-        setCurrentPath(location.pathname);
-        if (mobileMenuOpen) setMobileMenuOpen(false);
-        if (profileMenuOpen) setProfileMenuOpen(false);
-    }
+    useEffect(() => {
+        setMobileMenuOpen(false);
+        setProfileMenuOpen(false);
+    }, [location.pathname]);
 
     // Persist desktop sidebar collapse state in localStorage
     const [desktopCollapsed, setDesktopCollapsed] = useState(() => {
@@ -206,34 +205,37 @@ function AdminLayout() {
     // Load admin user metadata
     const [adminUser] = useState(() => getStoredAdminUser());
 
-    // Live sync for notification badges & support counts (local + backend)
+    // Live sync for notification badges & support counts (backend + Socket.IO)
     useEffect(() => {
         let isMounted = true;
         let inFlight = false;
 
         const updateBadges = async () => {
-            const counts = getStoredPendingCounts();
-            if (isMounted) {
-                setSupportPendingCount(counts.pendingReqs);
-            }
-
-            // Sync unread notifications from MongoDB backend
-            const token = localStorage.getItem("shopkartAdminToken") || localStorage.getItem("shopkartToken");
+            const token = getRoleAuthToken("admin");
             if (!token || inFlight) return;
 
             inFlight = true;
             try {
-                const response = await fetch(`${API_BASE_URL}/api/notifications/unread-count`, {
-                    headers: { Authorization: `Bearer ${token}` },
-                });
-                if (response.ok && isMounted) {
-                    const data = await response.json();
+                const [notifRes, ticketsList] = await Promise.all([
+                    fetch(`${API_BASE_URL}/api/notifications/unread-count`, {
+                        headers: { Authorization: `Bearer ${token}` },
+                    }),
+                    fetchBackendTickets({ role: "admin", limit: 150 }),
+                ]);
+                if (notifRes.ok && isMounted) {
+                    const data = await notifRes.json();
                     if (typeof data?.count === "number") {
                         setPendingCount(data.count);
                     }
                 }
+                if (isMounted && Array.isArray(ticketsList)) {
+                    const waitingOrUnread = ticketsList.filter(
+                        (t) => Number(t.unreadCountAdmin || 0) > 0 || t.status === "Waiting for Admin"
+                    ).length;
+                    setSupportPendingCount(waitingOrUnread);
+                }
             } catch {
-                // Silently fallback to local count if network fails temporarily
+                // Keep existing badge counts if temporarily offline
             } finally {
                 inFlight = false;
             }
@@ -245,22 +247,36 @@ function AdminLayout() {
             "shopkart-notifications-updated",
             "shopkart-support-requests-updated",
             "shopkartSupportChatUpdated",
+            "shopkartAdminAuthChanged",
             "storage",
         ];
 
         events.forEach((e) => window.addEventListener(e, updateBadges));
         const unsubscribe = subscribeToAllChats(updateBadges);
+        const unsubscribeAdminSocket = subscribeToAdminSupportQueue({
+            onTicketCreated: updateBadges,
+            onMessage: updateBadges,
+            onTicketUpdated: updateBadges,
+            onMessagesRead: updateBadges,
+        });
 
-        // Periodic polling (every 4 seconds) to detect incoming customer messages in real time
-        const intervalId = setInterval(updateBadges, 4000);
+        const adminSocket = getSupportSocket("admin");
+        adminSocket.on("notification:created", updateBadges);
+        adminSocket.on("notification:updated", updateBadges);
+
+        // Gentle fallback polling (every 15 seconds) when Socket.IO is idle
+        const intervalId = setInterval(updateBadges, 15000);
 
         return () => {
             isMounted = false;
             clearInterval(intervalId);
+            adminSocket.off("notification:created", updateBadges);
+            adminSocket.off("notification:updated", updateBadges);
             events.forEach((e) =>
                 window.removeEventListener(e, updateBadges)
             );
             unsubscribe();
+            unsubscribeAdminSocket();
         };
     }, []);
 
@@ -318,9 +334,8 @@ function AdminLayout() {
 
     return (
         <div
-            className={`admin-layout ${mobileMenuOpen ? "sidebar-open" : ""} ${
-                desktopCollapsed ? "sidebar-collapsed" : ""
-            }`}
+            className={`admin-layout ${mobileMenuOpen ? "sidebar-open" : ""} ${desktopCollapsed ? "sidebar-collapsed" : ""
+                }`}
         >
             {/* Mobile backdrop overlay */}
             {mobileMenuOpen && (
@@ -336,9 +351,8 @@ function AdminLayout() {
             ========================================== */}
             <aside
                 id="admin-sidebar"
-                className={`admin-sidebar ${mobileMenuOpen ? "open" : ""} ${
-                    desktopCollapsed ? "collapsed" : ""
-                }`}
+                className={`admin-sidebar ${mobileMenuOpen ? "open" : ""} ${desktopCollapsed ? "collapsed" : ""
+                    }`}
                 aria-label="Admin Navigation"
             >
                 {/* Sidebar Header / Brand */}
@@ -403,8 +417,8 @@ function AdminLayout() {
                                                 ? "99+"
                                                 : pendingCount
                                             : supportPendingCount > 99
-                                            ? "99+"
-                                            : supportPendingCount;
+                                                ? "99+"
+                                                : supportPendingCount;
 
                                     return (
                                         <NavLink
@@ -425,9 +439,8 @@ function AdminLayout() {
                                                 <Icon size={19} />
                                                 {desktopCollapsed && hasBadge && (
                                                     <span
-                                                        className={`admin-collapsed-dot ${
-                                                            item.badgeKey === "support" ? "support" : ""
-                                                        }`}
+                                                        className={`admin-collapsed-dot ${item.badgeKey === "support" ? "support" : ""
+                                                            }`}
                                                     />
                                                 )}
                                             </div>
@@ -437,9 +450,8 @@ function AdminLayout() {
 
                                             {!desktopCollapsed && hasBadge && (
                                                 <span
-                                                    className={`admin-nav-badge ${
-                                                        item.badgeKey === "support" ? "support" : ""
-                                                    }`}
+                                                    className={`admin-nav-badge ${item.badgeKey === "support" ? "support" : ""
+                                                        }`}
                                                 >
                                                     {badgeCount}
                                                 </span>
@@ -544,9 +556,8 @@ function AdminLayout() {
                             to="/admin/support"
                             className="admin-header-icon-btn"
                             title="Customer Support Hub"
-                            aria-label={`Customer Support${
-                                supportPendingCount > 0 ? ` (${supportPendingCount} pending)` : ""
-                            }`}
+                            aria-label={`Customer Support${supportPendingCount > 0 ? ` (${supportPendingCount} pending)` : ""
+                                }`}
                         >
                             <Headphones size={18} />
                             {supportPendingCount > 0 && (
@@ -561,9 +572,8 @@ function AdminLayout() {
                             to="/admin/notifications"
                             className="admin-header-icon-btn"
                             title="System Notifications"
-                            aria-label={`Notifications${
-                                pendingCount > 0 ? ` (${pendingCount} unread)` : ""
-                            }`}
+                            aria-label={`Notifications${pendingCount > 0 ? ` (${pendingCount} unread)` : ""
+                                }`}
                         >
                             <Bell size={18} />
                             {pendingCount > 0 && (
@@ -689,4 +699,4 @@ function AdminLayout() {
     );
 }
 
-export default AdminLayout;
+export default AdminLayout;

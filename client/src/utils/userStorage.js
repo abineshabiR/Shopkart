@@ -61,16 +61,16 @@ export function getCustomerCart(targetUserId) {
             return Array.isArray(parsed) ? parsed : [];
         }
 
-        // 1-time backward-compatible migration:
-        // If account-specific key is not set yet, check if legacy "shopkartCart" has data
-        const legacy = localStorage.getItem("shopkartCart");
-        if (legacy !== null) {
-            const parsedLegacy = JSON.parse(legacy);
-            if (Array.isArray(parsedLegacy) && parsedLegacy.length > 0) {
-                localStorage.setItem(key, JSON.stringify(parsedLegacy));
-                // Clear un-scoped legacy key once migrated
-                localStorage.removeItem("shopkartCart");
-                return parsedLegacy;
+        // Migrate legacy un-scoped "shopkartCart" ONLY for unauthenticated guest sessions
+        if (!targetUserId && key.endsWith("_guest")) {
+            const legacy = localStorage.getItem("shopkartCart");
+            if (legacy !== null) {
+                const parsedLegacy = JSON.parse(legacy);
+                if (Array.isArray(parsedLegacy) && parsedLegacy.length > 0) {
+                    localStorage.setItem(key, JSON.stringify(parsedLegacy));
+                    localStorage.removeItem("shopkartCart");
+                    return parsedLegacy;
+                }
             }
         }
     } catch (err) {
@@ -106,14 +106,16 @@ export function getCustomerWishlist(targetUserId) {
             return Array.isArray(parsed) ? parsed : [];
         }
 
-        // 1-time backward-compatible migration for legacy "shopkartWishlist"
-        const legacy = localStorage.getItem("shopkartWishlist");
-        if (legacy !== null) {
-            const parsedLegacy = JSON.parse(legacy);
-            if (Array.isArray(parsedLegacy) && parsedLegacy.length > 0) {
-                localStorage.setItem(key, JSON.stringify(parsedLegacy));
-                localStorage.removeItem("shopkartWishlist");
-                return parsedLegacy;
+        // Migrate legacy un-scoped "shopkartWishlist" ONLY for guest sessions
+        if (!targetUserId && key.endsWith("_guest")) {
+            const legacy = localStorage.getItem("shopkartWishlist");
+            if (legacy !== null) {
+                const parsedLegacy = JSON.parse(legacy);
+                if (Array.isArray(parsedLegacy) && parsedLegacy.length > 0) {
+                    localStorage.setItem(key, JSON.stringify(parsedLegacy));
+                    localStorage.removeItem("shopkartWishlist");
+                    return parsedLegacy;
+                }
             }
         }
     } catch (err) {
@@ -125,7 +127,7 @@ export function getCustomerWishlist(targetUserId) {
 /**
  * Save account-specific wishlist items and notify listeners.
  */
-export function saveCustomerWishlist(wishlistItems, targetUserId) {
+export function saveCustomerWishlist(wishlistItems, targetUserId, options = {}) {
     const key = getWishlistStorageKey(targetUserId);
     const safeWishlist = Array.isArray(wishlistItems) ? wishlistItems : [];
     try {
@@ -134,6 +136,10 @@ export function saveCustomerWishlist(wishlistItems, targetUserId) {
         console.error("Error saving customer wishlist:", err);
     }
     window.dispatchEvent(new Event("shopkartWishlistChanged"));
+
+    if (options?.skipServerSync) {
+        return safeWishlist;
+    }
 
     // Async sync with MongoDB if authenticated
     try {
@@ -151,45 +157,65 @@ export function saveCustomerWishlist(wishlistItems, targetUserId) {
                 body: JSON.stringify({ productIds })
             }).catch(() => {});
         }
-    } catch {}
+    } catch (err) {
+        console.warn("Wishlist sync preparation warning:", err);
+    }
 
     return safeWishlist;
 }
 
 /**
  * Synchronize local wishlist with MongoDB for the authenticated user.
- * If local storage is empty, attempts to hydrate from MongoDB first to prevent data loss.
+ * Hydrates from MongoDB first and merges safely without wiping remote data.
  */
 export async function syncUserWishlistWithServer() {
     try {
         const token = localStorage.getItem("shopkartToken");
         if (!token) return;
 
-        let currentLocalWishlist = getCustomerWishlist();
-
-        // If local storage is empty, check if MongoDB has saved wishlist items to hydrate
-        if (!Array.isArray(currentLocalWishlist) || currentLocalWishlist.length === 0) {
-            try {
-                const res = await fetch(`${API_BASE_URL}/api/users/wishlist`, {
-                    headers: { Authorization: `Bearer ${token}` }
-                });
-                if (res.ok) {
-                    const data = await res.json();
-                    if (Array.isArray(data?.wishlist) && data.wishlist.length > 0) {
-                        saveCustomerWishlist(data.wishlist);
-                        return data.wishlist;
-                    }
+        const currentLocalWishlist = getCustomerWishlist();
+        let serverWishlist = [];
+        try {
+            const res = await fetch(`${API_BASE_URL}/api/users/wishlist`, {
+                headers: { Authorization: `Bearer ${token}` }
+            });
+            if (res.ok) {
+                const data = await res.json();
+                if (Array.isArray(data?.wishlist)) {
+                    serverWishlist = data.wishlist;
                 }
-            } catch (fetchErr) {
-                console.warn("Could not fetch remote wishlist for hydration:", fetchErr.message);
             }
+        } catch (fetchErr) {
+            console.warn("Could not fetch remote wishlist for hydration:", fetchErr.message);
         }
 
-        const productIds = currentLocalWishlist
+        if (!Array.isArray(currentLocalWishlist) || currentLocalWishlist.length === 0) {
+            if (serverWishlist.length > 0) {
+                saveCustomerWishlist(serverWishlist, undefined, { skipServerSync: true });
+                return serverWishlist;
+            }
+            return [];
+        }
+
+        // Merge local guest items with server wishlist (deduplicated)
+        const mergedMap = new Map();
+        const getKey = (item) => String(item?._id || item?.productId || item?.id || item?.sku || "").trim();
+        serverWishlist.forEach((item) => {
+            const k = getKey(item);
+            if (k) mergedMap.set(k, item);
+        });
+        currentLocalWishlist.forEach((item) => {
+            const k = getKey(item);
+            if (k && !mergedMap.has(k)) mergedMap.set(k, item);
+        });
+        const mergedList = Array.from(mergedMap.values());
+        saveCustomerWishlist(mergedList, undefined, { skipServerSync: true });
+
+        const productIds = mergedList
             .map((item) => item?.id || item?.productId || item?._id || item?.sku)
             .filter(Boolean);
 
-        if (productIds.length > 0) {
+        if (productIds.length > 0 && mergedList.length > serverWishlist.length) {
             await fetch(`${API_BASE_URL}/api/users/wishlist/sync`, {
                 method: "POST",
                 headers: {
@@ -199,6 +225,7 @@ export async function syncUserWishlistWithServer() {
                 body: JSON.stringify({ productIds })
             });
         }
+        return mergedList;
     } catch (err) {
         console.warn("Could not sync wishlist with server:", err.message);
     }

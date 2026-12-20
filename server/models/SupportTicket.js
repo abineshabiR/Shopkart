@@ -54,7 +54,6 @@ const supportTicketSchema = new mongoose.Schema(
             required: true,
             unique: true,
             trim: true,
-            index: true,
         },
         userId: {
             type: mongoose.Schema.Types.Mixed,
@@ -140,12 +139,23 @@ const supportTicketSchema = new mongoose.Schema(
             type: Number,
             default: 1,
         },
+        messageCount: {
+            type: Number,
+            default: 0,
+        },
     },
     {
         timestamps: true,
         strict: false,
     }
 );
+
+// Compound indexes for fast customer/admin queue and sorting queries
+supportTicketSchema.index({ userId: 1, lastMessageAt: -1 });
+supportTicketSchema.index({ customerEmail: 1, lastMessageAt: -1 });
+supportTicketSchema.index({ status: 1, lastMessageAt: -1 });
+supportTicketSchema.index({ lastMessageAt: -1, updatedAt: -1 });
+supportTicketSchema.index({ unreadCountAdmin: 1, lastMessageAt: -1 });
 
 const SupportTicket = mongoose.model("SupportTicket", supportTicketSchema);
 module.exports = SupportTicket;

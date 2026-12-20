@@ -1,3 +1,4 @@
+const mongoose = require("mongoose");
 const crypto = require("crypto");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
@@ -5,6 +6,21 @@ const jwt = require("jsonwebtoken");
 const User = require("../models/User");
 const Otp = require("../models/Otp");
 const { sendOtpWhatsApp, getWhatsAppStatus } = require("../services/whatsappService");
+
+const isValidObjectId = (value) =>
+    typeof value === "string" && /^[0-9a-fA-F]{24}$/.test(value) && mongoose.Types.ObjectId.isValid(value);
+
+const asString = (value) => (typeof value === "string" ? value.trim() : "");
+const asEmail = (value) => (typeof value === "string" ? value.toLowerCase().trim() : "");
+
+function buildUserLookupQuery(reqUser) {
+    const userId = String(reqUser?.id || reqUser?._id || "").trim();
+    if (isValidObjectId(userId)) {
+        return { _id: new mongoose.Types.ObjectId(userId) };
+    }
+    const email = asEmail(reqUser?.email);
+    return email ? { email } : null;
+}
 
 
 // ========================================
@@ -21,6 +37,9 @@ const generateOtp = () => {
 // ========================================
 
 const validatePassword = (password) => {
+    if (typeof password !== "string") {
+        return "Password must be a valid string";
+    }
 
     if (password.length < 8) {
         return "Password must be at least 8 characters";
@@ -113,8 +132,10 @@ const registerUser = async (req, res) => {
         }
 
 
-        const formattedEmail =
-            email.toLowerCase().trim();
+        const formattedEmail = asEmail(email);
+        if (!formattedEmail) {
+            return res.status(400).json({ message: "Please provide a valid email address" });
+        }
 
 
         // Check existing user
@@ -273,8 +294,10 @@ const resendRegisterOtp = async (
         }
 
 
-        const formattedEmail =
-            email.toLowerCase().trim();
+        const formattedEmail = asEmail(email);
+        if (!formattedEmail) {
+            return res.status(400).json({ message: "Please provide a valid email address" });
+        }
 
 
         // Check existing account
@@ -454,8 +477,10 @@ const verifyRegisterOtp = async (
         }
 
 
-        const formattedEmail =
-            email.toLowerCase().trim();
+        const formattedEmail = asEmail(email);
+        if (!formattedEmail) {
+            return res.status(400).json({ message: "Please provide a valid email address" });
+        }
 
         if (!/^\d{10}$/.test(String(phone).trim())) {
             return res.status(400).json({
@@ -505,8 +530,8 @@ const verifyRegisterOtp = async (
             });
         }
 
-        // Check OTP
-        if (otp.trim() !== otpRecord.otp) {
+        const cleanRegOtp = asString(otp);
+        if (!cleanRegOtp || cleanRegOtp !== otpRecord.otp) {
             otpRecord.attempts = (otpRecord.attempts || 0) + 1;
             await otpRecord.save();
             return res.status(400).json({
@@ -668,8 +693,10 @@ const forgotPassword = async (
         }
 
 
-        const formattedEmail =
-            email.toLowerCase().trim();
+        const formattedEmail = asEmail(email);
+        if (!formattedEmail) {
+            return res.status(400).json({ message: "Please provide a valid email address" });
+        }
 
 
         // Check user
@@ -806,8 +833,10 @@ const resendForgotPasswordOtp =
             }
 
 
-            const formattedEmail =
-                email.toLowerCase().trim();
+            const formattedEmail = asEmail(email);
+        if (!formattedEmail) {
+            return res.status(400).json({ message: "Please provide a valid email address" });
+        }
 
 
             // Check user
@@ -949,8 +978,10 @@ const verifyForgotPasswordOtp =
             }
 
 
-            const formattedEmail =
-                email.toLowerCase().trim();
+            const formattedEmail = asEmail(email);
+        if (!formattedEmail) {
+            return res.status(400).json({ message: "Please provide a valid email address" });
+        }
 
 
             const otpRecord =
@@ -1001,8 +1032,9 @@ const verifyForgotPasswordOtp =
                 });
             }
 
+            const cleanForgotOtp = asString(otp);
             // Check OTP
-            if (otp.trim() !== otpRecord.otp) {
+            if (!cleanForgotOtp || cleanForgotOtp !== otpRecord.otp) {
                 otpRecord.attempts = (otpRecord.attempts || 0) + 1;
                 await otpRecord.save();
                 return res.status(400).json({
@@ -1019,6 +1051,24 @@ const verifyForgotPasswordOtp =
                     otpRecord._id
             });
 
+            // Persist short-lived server verification marker & issue single-purpose resetToken
+            const verifiedNow = new Date();
+            const expiresAtReset = new Date(verifiedNow.getTime() + 10 * 60 * 1000);
+            await User.updateOne(
+                { email: formattedEmail },
+                {
+                    $set: {
+                        passwordResetVerifiedAt: verifiedNow,
+                        passwordResetExpiresAt: expiresAtReset,
+                    },
+                }
+            );
+
+            const resetToken = jwt.sign(
+                { email: formattedEmail, purpose: "password_reset" },
+                process.env.JWT_SECRET || "shopkart_secret_key",
+                { expiresIn: "10m" }
+            );
 
             res.status(200).json({
 
@@ -1026,7 +1076,9 @@ const verifyForgotPasswordOtp =
                     "OTP verified successfully",
 
                 verified:
-                    true
+                    true,
+
+                resetToken
             });
 
 
@@ -1059,11 +1111,13 @@ const resetPassword = async (
 
         const {
             email,
-            password
-        } = req.body;
+            password,
+            resetToken
+        } = req.body || {};
 
 
-        if (!email || !password) {
+        const formattedEmail = asEmail(email);
+        if (!formattedEmail || typeof password !== "string" || !password) {
 
             return res.status(400).json({
                 message:
@@ -1085,10 +1139,6 @@ const resetPassword = async (
         }
 
 
-        const formattedEmail =
-            email.toLowerCase().trim();
-
-
         const user =
             await User.findOne({
                 email:
@@ -1104,6 +1154,30 @@ const resetPassword = async (
             });
         }
 
+        // Enforce OTP verification (via resetToken JWT or unexpired DB verification window)
+        let resetAuthorized = false;
+        if (typeof resetToken === "string" && resetToken.trim()) {
+            try {
+                const decoded = jwt.verify(
+                    resetToken.trim(),
+                    process.env.JWT_SECRET || "shopkart_secret_key"
+                );
+                if (decoded?.purpose === "password_reset" && asEmail(decoded.email) === formattedEmail) {
+                    resetAuthorized = true;
+                }
+            } catch {
+                resetAuthorized = false;
+            }
+        } else if (user.passwordResetExpiresAt && new Date() <= new Date(user.passwordResetExpiresAt)) {
+            resetAuthorized = true;
+        }
+
+        if (!resetAuthorized) {
+            return res.status(403).json({
+                message: "OTP verification is required before resetting your password. Please verify your OTP again."
+            });
+        }
+
 
         const hashedPassword =
             await bcrypt.hash(
@@ -1114,6 +1188,8 @@ const resetPassword = async (
 
         user.password =
             hashedPassword;
+        user.passwordResetVerifiedAt = null;
+        user.passwordResetExpiresAt = null;
 
 
         await user.save();
@@ -1168,8 +1244,10 @@ const loginUser = async (
         }
 
 
-        const formattedEmail =
-            email.toLowerCase().trim();
+        const formattedEmail = asEmail(email);
+        if (!formattedEmail) {
+            return res.status(400).json({ message: "Please provide a valid email address" });
+        }
 
         // Support Admin Login
         const adminEmail = "admin@shopkart.com";
@@ -1234,13 +1312,20 @@ const loginUser = async (
             });
         }
 
+        if (user.accountStatus === "Blocked" || user.accountStatus === "Suspended") {
+            return res.status(403).json({
+                message: `Your account is currently ${user.accountStatus.toLowerCase()}. Please contact customer support.`
+            });
+        }
+
         // Issue JWT token
         const token = jwt.sign(
             {
                 id: user._id.toString(),
                 email: user.email,
                 role: user.role || "user",
-                name: user.name || user.fullName || "User"
+                name: user.name || user.fullName || "User",
+                phone: user.phone || user.mobileNumber || ""
             },
             process.env.JWT_SECRET || "shopkart_secret_key",
             { expiresIn: "7d" }
@@ -1324,25 +1409,81 @@ const getCustomers = async (req, res) => {
 };
 
 // ========================================
+// UPDATE CUSTOMER ACCOUNT STATUS (ADMIN)
+// ========================================
+const updateCustomerStatus = async (req, res) => {
+    try {
+        const targetId = String(req.params.id || "").trim();
+        const { status } = req.body || {};
+        const validStatuses = ["Active", "Blocked", "Suspended"];
+
+        if (!isValidObjectId(targetId)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid customer ID format.",
+            });
+        }
+
+        if (!status || !validStatuses.includes(status)) {
+            return res.status(400).json({
+                success: false,
+                message: `Status must be one of: ${validStatuses.join(", ")}`,
+            });
+        }
+
+        const updated = await User.findByIdAndUpdate(
+            targetId,
+            { $set: { accountStatus: status } },
+            { returnDocument: "after" }
+        ).select("-password");
+
+        if (!updated) {
+            return res.status(404).json({
+                success: false,
+                message: "Customer account not found.",
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: `Customer status updated to ${status}.`,
+            customer: {
+                id: updated._id.toString(),
+                _id: updated._id.toString(),
+                name: updated.name || updated.fullName || "Customer",
+                email: updated.email,
+                status: updated.accountStatus,
+            },
+        });
+    } catch (error) {
+        console.error("Update customer status error:", error.message);
+        return res.status(500).json({
+            success: false,
+            message: "Unable to update customer account status.",
+        });
+    }
+};
+
+// ========================================
 // UPDATE PROFILE
 // ========================================
 const updateProfile = async (req, res) => {
     try {
-        const mongoose = require("mongoose");
-        if (!req.user || (!req.user.id && !req.user._id)) {
+        if (!req.user || (!req.user.id && !req.user._id && !req.user.email)) {
             return res.status(401).json({
                 success: false,
                 message: "Authentication is required to update profile.",
             });
         }
 
-        const userId = req.user.id || req.user._id;
-        const { name, phone, address, city, district, state, pincode, dateOfBirth } = req.body;
-
-        const isObjectId = mongoose.Types.ObjectId.isValid(userId) && /^[0-9a-fA-F]{24}$/.test(userId);
-        const query = isObjectId
-            ? { _id: new mongoose.Types.ObjectId(userId) }
-            : { $or: [{ _id: userId }, { email: req.user.email }] };
+        const { name, phone, address, city, district, state, pincode, dateOfBirth } = req.body || {};
+        const query = buildUserLookupQuery(req.user);
+        if (!query) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid user identity in token.",
+            });
+        }
 
         const user = await User.findOne(query);
         if (!user) {
@@ -1423,12 +1564,13 @@ const changePassword = async (req, res) => {
             });
         }
 
-        const mongoose = require("mongoose");
-        const userId = req.user.id || req.user._id;
-        const isObjectId = mongoose.Types.ObjectId.isValid(userId) && /^[0-9a-fA-F]{24}$/.test(userId);
-        const query = isObjectId
-            ? { _id: new mongoose.Types.ObjectId(userId) }
-            : { email: req.user.email };
+        const query = buildUserLookupQuery(req.user);
+        if (!query) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid user identity in token.",
+            });
+        }
 
         const user = await User.findOne(query);
         if (!user) {
@@ -1475,16 +1617,47 @@ const getWishlist = async (req, res) => {
         if (!req.user || (!req.user.id && !req.user._id && !req.user.email)) {
             return res.status(401).json({ success: false, message: "Authentication required" });
         }
-        const mongoose = require("mongoose");
-        const userId = req.user.id || req.user._id;
-        const isObjectId = mongoose.Types.ObjectId.isValid(userId) && /^[0-9a-fA-F]{24}$/.test(userId);
-        const query = isObjectId ? { _id: new mongoose.Types.ObjectId(userId) } : { email: req.user.email };
+        const query = buildUserLookupQuery(req.user);
+        if (!query) {
+            return res.status(400).json({ success: false, message: "Invalid user identity." });
+        }
 
-        const user = await User.findOne(query).populate("wishlist");
-        if (!user) {
+        const Product = require("../models/Product");
+        const mongoose = require("mongoose");
+        const rawUser = await User.findOne(query).lean();
+        if (!rawUser) {
             return res.status(404).json({ success: false, message: "User account not found." });
         }
-        return res.json({ success: true, wishlist: user.wishlist || [] });
+
+        const rawWishlist = Array.isArray(rawUser.wishlist) ? rawUser.wishlist : [];
+        const validObjIds = rawWishlist
+            .map((w) => String(w?._id || w || "").trim())
+            .filter((s) => /^[0-9a-fA-F]{24}$/.test(s) && mongoose.Types.ObjectId.isValid(s))
+            .map((s) => new mongoose.Types.ObjectId(s));
+
+        const legacyStrings = rawWishlist
+            .map((w) => String(w?._id || w || "").trim())
+            .filter((s) => s && !/^[0-9a-fA-F]{24}$/.test(s));
+
+        let legacyProducts = [];
+        if (legacyStrings.length > 0) {
+            legacyProducts = await Product.find({
+                $or: [{ productId: { $in: legacyStrings } }, { sku: { $in: legacyStrings } }],
+            }).lean();
+        }
+
+        const resolvedIds = [
+            ...validObjIds,
+            ...legacyProducts.map((p) => p._id),
+        ];
+        const uniqueIdStrs = [...new Set(resolvedIds.map((id) => String(id)))];
+        const uniqueObjIds = uniqueIdStrs.map((id) => new mongoose.Types.ObjectId(id));
+
+        const products = uniqueObjIds.length > 0
+            ? await Product.find({ _id: { $in: uniqueObjIds } }).lean()
+            : [];
+
+        return res.json({ success: true, wishlist: products });
     } catch (err) {
         console.error("Get wishlist error:", err.message);
         return res.status(500).json({ success: false, message: "Unable to load wishlist" });
@@ -1519,17 +1692,20 @@ const toggleWishlist = async (req, res) => {
         if (!prod) {
             return res.status(404).json({ success: false, message: "Product not found" });
         }
-
-        const userId = req.user.id || req.user._id;
-        const isObjectId = mongoose.Types.ObjectId.isValid(userId) && /^[0-9a-fA-F]{24}$/.test(userId);
-        const query = isObjectId ? { _id: new mongoose.Types.ObjectId(userId) } : { email: req.user.email };
+        const query = buildUserLookupQuery(req.user);
+        if (!query) {
+            return res.status(400).json({ success: false, message: "Invalid user identity." });
+        }
 
         const user = await User.findOne(query);
         if (!user) {
             return res.status(404).json({ success: false, message: "User account not found." });
         }
 
-        user.wishlist = Array.isArray(user.wishlist) ? user.wishlist : [];
+        user.wishlist = (Array.isArray(user.wishlist) ? user.wishlist : [])
+            .map((id) => String(id?._id || id || "").trim())
+            .filter((s) => /^[0-9a-fA-F]{24}$/.test(s) && mongoose.Types.ObjectId.isValid(s))
+            .map((s) => new mongoose.Types.ObjectId(s));
         const prodIdStr = prod._id.toString();
         const existingIdx = user.wishlist.findIndex((id) => id && id.toString() === prodIdStr);
 
@@ -1541,7 +1717,7 @@ const toggleWishlist = async (req, res) => {
             user.wishlist.push(prod._id);
             wishlisted = true;
         }
-        await user.save();
+        await User.updateOne({ _id: user._id }, { $set: { wishlist: user.wishlist } });
 
         return res.json({ success: true, wishlisted, wishlist: user.wishlist });
     } catch (err) {
@@ -1559,10 +1735,10 @@ const syncWishlist = async (req, res) => {
             return res.status(401).json({ success: false, message: "Authentication required" });
         }
         const { productIds } = req.body;
-        const mongoose = require("mongoose");
-        const userId = req.user.id || req.user._id;
-        const isObjectId = mongoose.Types.ObjectId.isValid(userId) && /^[0-9a-fA-F]{24}$/.test(userId);
-        const query = isObjectId ? { _id: new mongoose.Types.ObjectId(userId) } : { email: req.user.email };
+        const query = buildUserLookupQuery(req.user);
+        if (!query) {
+            return res.status(400).json({ success: false, message: "Invalid user identity." });
+        }
 
         if (!Array.isArray(productIds)) {
             const user = await User.findOne(query).select("wishlist");
@@ -1622,4 +1798,5 @@ module.exports = {
     getWishlist,
     toggleWishlist,
     syncWishlist,
+    updateCustomerStatus,
 };

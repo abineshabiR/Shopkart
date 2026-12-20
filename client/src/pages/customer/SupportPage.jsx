@@ -1,5 +1,5 @@
-import { useState, useEffect, useRef } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useState, useEffect, useRef, useCallback } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
     Headphones,
     MessageCircle,
@@ -16,38 +16,53 @@ import {
     RefreshCw,
     ExternalLink,
     Inbox,
-    Search
+    Search,
+    Check,
+    RotateCw,
 } from "lucide-react";
 
 import CustomerHeader from "./CustomerHeader";
 import {
     getChatKey,
     getChatMessages,
+    getSupportRequestsStorageKey,
     sendCustomerMessage,
     sendSystemOrAiMessage,
+    retrySupportMessage,
     subscribeToChat,
+    subscribeToRealtimeChat,
+    fetchChatHistory,
+    markChatAsRead,
     createAdminSupportAlert,
     getCurrentCustomer,
     getCustomerRecentOrders,
-    getShopKartAiReply,
+    fetchCustomerOrders,
+    requestShopKartAiReply,
     playChatChime,
     fetchBackendTickets,
     createBackendTicket,
-    syncBackendChat,
-    startChatPolling,
-    stopChatPolling,
 } from "../../services/customerServiceChat";
+import {
+    getRoleAuthToken,
+    getSocketStatus,
+    refreshSupportSocketAuth,
+    subscribeToSocketStatus,
+} from "../../services/socketClient";
 
 import "./SupportPage.css";
 import "./HomeFooter.css";
 
 function SupportPage() {
     const navigate = useNavigate();
-    const customer = getCurrentCustomer();
-    const token = localStorage.getItem("shopkartToken");
+    const [searchParams] = useSearchParams();
+    const [customer, setCustomer] = useState(() => getCurrentCustomer());
+    const [token, setToken] = useState(() => getRoleAuthToken("customer"));
 
     // Active primary tab: "tickets" or "chat"
-    const [activeTab, setActiveTab] = useState("tickets");
+    const [activeTab, setActiveTab] = useState(() => {
+        const paramChat = searchParams.get("chatKey") || searchParams.get("ticketId") || searchParams.get("orderId") || searchParams.get("tab");
+        return paramChat ? "chat" : "tickets";
+    });
 
     // Tickets State
     const [tickets, setTickets] = useState([]);
@@ -67,120 +82,255 @@ function SupportPage() {
 
     // Live Chat State
     const [orders, setOrders] = useState(() => getCustomerRecentOrders());
-    const [selectedOrderId, setSelectedOrderId] = useState("");
-    const [selectedTicketId, setSelectedTicketId] = useState("");
+    const [selectedOrderId, setSelectedOrderId] = useState(() => searchParams.get("orderId") || "");
+    const [selectedTicketId, setSelectedTicketId] = useState(() => searchParams.get("ticketId") || "");
+    const [selectedTicketChatKey, setSelectedTicketChatKey] = useState(() => searchParams.get("chatKey") || "");
     const [messages, setMessages] = useState([]);
+    const [loadingChat, setLoadingChat] = useState(false);
+    const [loadingOlder, setLoadingOlder] = useState(false);
+    const [hasMoreMessages, setHasMoreMessages] = useState(false);
+    const [chatError, setChatError] = useState("");
     const [chatInput, setChatInput] = useState("");
+    const [isSendingChat, setIsSendingChat] = useState(false);
     const [adminConnected, setAdminConnected] = useState(false);
     const [isTyping, setIsTyping] = useState(false);
+    const [adminTyping, setAdminTyping] = useState(false);
+    const [connectionStatus, setConnectionStatus] = useState(() => getSocketStatus("customer"));
 
     const messagesEndRef = useRef(null);
-
-    // Compute active chatKey
-    const currentChatKey = selectedTicketId
-        ? `shopkartSupportChats_${selectedTicketId}_${selectedOrderId || "general"}`
-        : getChatKey({
-              orderId: selectedOrderId,
-              userEmail: customer.email,
-          });
-
-    // 1. Load Recent Orders & Support Tickets
-    const loadTickets = async () => {
-        setLoadingTickets(true);
-        setTicketError("");
-        try {
-            const backendTickets = await fetchBackendTickets();
-            if (backendTickets && backendTickets.length > 0) {
-                setTickets(backendTickets);
-            } else {
-                // Fallback to local storage requests
-                const local = JSON.parse(localStorage.getItem("shopkartSupportRequests") || "[]");
-                setTickets(local);
-            }
-        } catch {
-            setTicketError("Unable to retrieve support tickets.");
-            const local = JSON.parse(localStorage.getItem("shopkartSupportRequests") || "[]");
-            setTickets(local);
-        } finally {
-            setLoadingTickets(false);
-        }
-    };
+    const inFlightSendRef = useRef(false);
+    const isMountedRef = useRef(true);
+    const lastChimeIdRef = useRef("");
 
     useEffect(() => {
-        const timer = setTimeout(() => {
-            const recent = getCustomerRecentOrders();
-            setOrders(recent);
-            loadTickets();
-        }, 0);
-
-        const handleSync = () => loadTickets();
-        window.addEventListener("shopkart-support-requests-updated", handleSync);
+        isMountedRef.current = true;
         return () => {
-            clearTimeout(timer);
-            window.removeEventListener("shopkart-support-requests-updated", handleSync);
+            isMountedRef.current = false;
         };
     }, []);
 
-    // 2. Load Messages & Subscribe to Active Chat Thread
     useEffect(() => {
-        const timer = setTimeout(() => {
-            const msgs = getChatMessages(currentChatKey);
-            setMessages(msgs);
+        const unsub = subscribeToSocketStatus(({ role, status }) => {
+            if (role === "customer" && isMountedRef.current) {
+                const next = typeof navigator !== "undefined" && !navigator.onLine ? "disconnected" : status;
+                setConnectionStatus(next);
+                if (next === "connected") {
+                    setChatError("");
+                }
+            }
+        }, "customer");
+        const onOnline = () => isMountedRef.current && setConnectionStatus(getSocketStatus("customer"));
+        const onOffline = () => isMountedRef.current && setConnectionStatus("disconnected");
+        window.addEventListener("online", onOnline);
+        window.addEventListener("offline", onOffline);
+        return () => {
+            unsub();
+            window.removeEventListener("online", onOnline);
+            window.removeEventListener("offline", onOffline);
+        };
+    }, []);
 
-            const hasAdmin = msgs.some(
-                (m) => m.sender === "support" || m.sender === "admin"
-            );
-            setAdminConnected(hasAdmin);
+    const currentChatKey = selectedTicketChatKey
+        ? selectedTicketChatKey
+        : selectedTicketId
+            ? `shopkartSupportChats_${selectedTicketId}_${selectedOrderId || "general"}`
+            : getChatKey({
+                  orderId: selectedOrderId,
+                  userEmail: customer.email,
+              });
+
+    // 1. Load Support Tickets (MongoDB primary + account-isolated fallback)
+    const loadTickets = useCallback(async () => {
+        setLoadingTickets(true);
+        setTicketError("");
+        const activeToken = getRoleAuthToken("customer");
+        const storageKey = getSupportRequestsStorageKey();
+
+        try {
+            if (activeToken) {
+                const backendTickets = await fetchBackendTickets({ role: "customer", limit: 100 });
+                if (isMountedRef.current) {
+                    setTickets(backendTickets);
+                }
+            } else {
+                const local = JSON.parse(localStorage.getItem(storageKey) || "[]");
+                if (isMountedRef.current) {
+                    setTickets(Array.isArray(local) ? local : []);
+                }
+            }
+        } catch {
+            if (isMountedRef.current) {
+                setTicketError("Unable to retrieve support tickets.");
+                const local = JSON.parse(localStorage.getItem(storageKey) || "[]");
+                setTickets(Array.isArray(local) ? local : []);
+            }
+        } finally {
+            if (isMountedRef.current) {
+                setLoadingTickets(false);
+            }
+        }
+    }, []);
+
+    const syncAuthAndOrders = useCallback(async () => {
+        setCustomer(getCurrentCustomer());
+        setToken(getRoleAuthToken("customer"));
+        if (!searchParams.get("ticketId") && !searchParams.get("chatKey")) {
+            setSelectedTicketId("");
+        }
+        if (!searchParams.get("orderId")) {
+            setSelectedOrderId("");
+        }
+        refreshSupportSocketAuth("customer");
+        const [liveOrders] = await Promise.all([fetchCustomerOrders(), loadTickets()]);
+        if (isMountedRef.current) {
+            setOrders(liveOrders);
+        }
+    }, [loadTickets, searchParams]);
+
+    useEffect(() => {
+        const chatKeyParam = searchParams.get("chatKey") || "";
+        const ticketIdParam = searchParams.get("ticketId") || "";
+        const orderIdParam = searchParams.get("orderId") || "";
+        if (chatKeyParam || ticketIdParam || orderIdParam || searchParams.get("tab") === "chat") {
+            const timer = setTimeout(() => {
+                setActiveTab("chat");
+                if (chatKeyParam) setSelectedTicketChatKey(chatKeyParam);
+                if (ticketIdParam) setSelectedTicketId(ticketIdParam);
+                if (orderIdParam) setSelectedOrderId(orderIdParam);
+            }, 0);
+            return () => clearTimeout(timer);
+        }
+        return undefined;
+    }, [searchParams]);
+
+    useEffect(() => {
+        const initTimer = setTimeout(() => {
+            syncAuthAndOrders();
         }, 0);
 
-        // Background sync with MongoDB
-        syncBackendChat(currentChatKey).then((synced) => {
-            if (synced && synced.length > 0) {
-                setMessages(synced);
-                const hasAdminNow = synced.some(
-                    (m) => m.sender === "support" || m.sender === "admin"
-                );
-                setAdminConnected(hasAdminNow);
-            }
-        });
-
-        // Real-time listener
-        const unsubscribe = subscribeToChat(currentChatKey, (updatedMsgs, newMsg) => {
-            setMessages(updatedMsgs);
-            if (newMsg && (newMsg.sender === "support" || newMsg.sender === "admin")) {
-                setAdminConnected(true);
-                playChatChime("admin");
-            }
-        });
-
-        // Background polling for cross-client / multi-device synchronization
-        let stopPolling = () => {};
-        if (activeTab === "chat") {
-            stopPolling = startChatPolling(currentChatKey, (updatedMsgs, newMsg) => {
-                setMessages(updatedMsgs);
-                if (newMsg && (newMsg.sender === "support" || newMsg.sender === "admin")) {
-                    setAdminConnected(true);
-                    playChatChime("admin");
-                }
-            }, 2500);
-        } else {
-            stopChatPolling(currentChatKey);
-        }
+        const handleAuth = () => syncAuthAndOrders();
+        const handleTicketsSync = () => loadTickets();
+        window.addEventListener("shopkartAuthChanged", handleAuth);
+        window.addEventListener("shopkartUserUpdated", handleAuth);
+        window.addEventListener("shopkart-support-requests-updated", handleTicketsSync);
 
         return () => {
-            clearTimeout(timer);
-            unsubscribe();
-            stopPolling();
-            stopChatPolling(currentChatKey);
+            clearTimeout(initTimer);
+            window.removeEventListener("shopkartAuthChanged", handleAuth);
+            window.removeEventListener("shopkartUserUpdated", handleAuth);
+            window.removeEventListener("shopkart-support-requests-updated", handleTicketsSync);
         };
+    }, [syncAuthAndOrders, loadTickets]);
+
+    // 2. Load Paginated Chat History & Subscribe to Socket.IO Updates
+    const loadActiveChatHistory = useCallback(async () => {
+        setChatError("");
+        const cached = getChatMessages(currentChatKey);
+        setMessages(cached);
+        setAdminConnected(cached.some((m) => m.sender === "support" || m.sender === "admin"));
+
+        if (cached.length === 0) {
+            setLoadingChat(true);
+        }
+
+        const res = await fetchChatHistory(currentChatKey, { role: "customer", limit: 50 });
+        if (!isMountedRef.current) return;
+        setLoadingChat(false);
+
+        if (res.ok) {
+            setMessages(res.messages);
+            setHasMoreMessages(res.hasMore);
+            const hasAdminNow = res.messages.some(
+                (m) => m.sender === "support" || m.sender === "admin" || m.connectAdmin === true
+            );
+            setAdminConnected(hasAdminNow || res.status === "Waiting for Admin" || res.status === "In Progress");
+            if (activeTab === "chat" && res.unreadCountCustomer > 0) {
+                markChatAsRead({ chatKey: currentChatKey, role: "customer" });
+            }
+        } else if (res.status === 401) {
+            setChatError("Session expired. Please log in again to access live support.");
+        } else if (res.error) {
+            setChatError(res.error);
+        }
     }, [currentChatKey, activeTab]);
+
+    useEffect(() => {
+        const initChatTimer = setTimeout(() => {
+            loadActiveChatHistory();
+        }, 0);
+
+        const unsubscribeLocal = subscribeToChat(currentChatKey, (updatedMsgs) => {
+            if (isMountedRef.current) {
+                setMessages(updatedMsgs);
+            }
+        });
+
+        const unsubscribeRealtime = subscribeToRealtimeChat(currentChatKey, {
+            role: "customer",
+            onMessagesUpdated: (updatedMsgs, newMsg) => {
+                if (!isMountedRef.current) return;
+                setMessages(updatedMsgs);
+                setChatError("");
+                if (newMsg && (newMsg.sender === "support" || newMsg.sender === "admin")) {
+                    setAdminConnected(true);
+                    setAdminTyping(false);
+                    if (newMsg.id !== lastChimeIdRef.current) {
+                        lastChimeIdRef.current = newMsg.id;
+                        playChatChime("admin");
+                    }
+                    if (activeTab === "chat") {
+                        markChatAsRead({ chatKey: currentChatKey, role: "customer" });
+                    }
+                }
+            },
+            onTicketUpdated: (ticket) => {
+                if (!isMountedRef.current || !ticket) return;
+                if (ticket.status === "Waiting for Admin" || ticket.status === "In Progress") {
+                    setAdminConnected(true);
+                }
+            },
+            onTyping: ({ senderRole, isTyping: typing }) => {
+                if (senderRole === "admin" && isMountedRef.current) {
+                    setAdminTyping(Boolean(typing));
+                }
+            },
+            onJoinError: (errMsg) => {
+                if (isMountedRef.current && errMsg) {
+                    setChatError(errMsg);
+                }
+            },
+        });
+
+        return () => {
+            clearTimeout(initChatTimer);
+            unsubscribeLocal();
+            unsubscribeRealtime();
+        };
+    }, [currentChatKey, activeTab, loadActiveChatHistory]);
 
     // 3. Scroll to bottom of chat
     useEffect(() => {
-        if (activeTab === "chat" && messagesEndRef.current) {
+        if (activeTab === "chat" && !loadingOlder && messagesEndRef.current) {
             messagesEndRef.current.scrollIntoView({ behavior: "smooth" });
         }
-    }, [messages, isTyping, activeTab]);
+    }, [messages.length, isTyping, activeTab, loadingOlder]);
+
+    const handleLoadOlder = async () => {
+        if (loadingOlder || !hasMoreMessages || messages.length === 0) return;
+        setLoadingOlder(true);
+        const res = await fetchChatHistory(currentChatKey, {
+            role: "customer",
+            limit: 40,
+            before: messages[0]?.createdAt,
+        });
+        if (isMountedRef.current) {
+            setLoadingOlder(false);
+            if (res.ok) {
+                setMessages(res.messages);
+                setHasMoreMessages(res.hasMore);
+            }
+        }
+    };
 
     // 4. Submit New Support Ticket
     const handleCreateTicketSubmit = async (e) => {
@@ -209,13 +359,17 @@ function SupportPage() {
         };
 
         try {
-            if (token) {
+            const activeToken = getRoleAuthToken("customer");
+            const storageKey = getSupportRequestsStorageKey();
+
+            if (activeToken) {
                 const created = await createBackendTicket(ticketData);
-                setTicketFormSuccess(`Support Ticket #${created.ticketId} created successfully! Our team will respond shortly.`);
+                setTicketFormSuccess(
+                    `Support Ticket #${created.ticketId} created successfully! Our team will respond shortly.`
+                );
                 setTickets((prev) => [created, ...prev]);
 
-                // Also update local storage for cross-client sync
-                const localRequests = JSON.parse(localStorage.getItem("shopkartSupportRequests") || "[]");
+                const localRequests = JSON.parse(localStorage.getItem(storageKey) || "[]");
                 localRequests.unshift({
                     id: created.ticketId,
                     ticketId: created.ticketId,
@@ -226,15 +380,14 @@ function SupportPage() {
                     subject: created.subject,
                     category: created.category,
                     message: created.description,
-                    status: created.status || "Open",
+                    status: created.status || "Waiting for Admin",
                     priority: created.priority || "Medium",
                     createdAt: created.createdAt || new Date().toISOString(),
                     adminRead: false,
                 });
-                localStorage.setItem("shopkartSupportRequests", JSON.stringify(localRequests));
+                localStorage.setItem(storageKey, JSON.stringify(localRequests.slice(0, 100)));
                 window.dispatchEvent(new Event("shopkart-support-requests-updated"));
             } else {
-                // Unauthenticated fallback
                 const fallbackId = `TICK-${Date.now().toString().slice(-6)}`;
                 const chatKey = `shopkartSupportChats_${fallbackId}_${ticketOrderId || "general"}`;
                 const newReq = {
@@ -252,14 +405,13 @@ function SupportPage() {
                     createdAt: new Date().toISOString(),
                     adminRead: false,
                 };
-                const localRequests = JSON.parse(localStorage.getItem("shopkartSupportRequests") || "[]");
+                const localRequests = JSON.parse(localStorage.getItem(storageKey) || "[]");
                 localRequests.unshift(newReq);
-                localStorage.setItem("shopkartSupportRequests", JSON.stringify(localRequests));
+                localStorage.setItem(storageKey, JSON.stringify(localRequests.slice(0, 100)));
                 setTickets((prev) => [newReq, ...prev]);
                 setTicketFormSuccess(`Support Ticket #${fallbackId} created!`);
             }
 
-            // Reset form
             setTicketSubject("");
             setTicketDescription("");
             setTicketOrderId("");
@@ -273,17 +425,21 @@ function SupportPage() {
     // 5. Open Ticket in Chat Dialogue
     const handleOpenTicketChat = (ticket) => {
         const tId = ticket.ticketId || ticket.id;
+        setSelectedTicketChatKey(ticket.chatKey || "");
         setSelectedTicketId(tId);
         setSelectedOrderId(ticket.orderId || "");
         setActiveTab("chat");
     };
 
-    // 6. Send Chat Message
-    const handleSendChatMessage = (textToSend = null) => {
+    // 6. Send Chat Message (reliable + duplicate protected)
+    const handleSendChatMessage = async (textToSend = null) => {
         const text = (textToSend !== null ? textToSend : chatInput).trim();
-        if (!text) return;
+        if (!text || inFlightSendRef.current) return;
 
-        setChatInput("");
+        inFlightSendRef.current = true;
+        setIsSendingChat(true);
+        setChatError("");
+        if (textToSend === null) setChatInput("");
 
         const newMsg = sendCustomerMessage({
             chatKey: currentChatKey,
@@ -294,63 +450,76 @@ function SupportPage() {
             customerEmail: customer.email,
         });
 
-        if (newMsg) {
+        if (newMsg && isMountedRef.current) {
             setMessages((prev) => {
                 if (prev.some((m) => m.id === newMsg.id)) return prev;
                 return [...prev, newMsg];
             });
         }
 
-        const orderObj = orders.find((o) => String(o.orderId || o.id) === String(selectedOrderId));
-        const aiEvaluation = getShopKartAiReply(text, {
-            order: orderObj,
-            orderId: selectedOrderId,
-        });
+        let messageDelivered = true;
+        if (newMsg?.deliveryPromise) {
+            const delivery = await newMsg.deliveryPromise;
+            messageDelivered = Boolean(delivery?.ok);
+            if (!delivery?.ok && isMountedRef.current) {
+                setChatError(delivery?.error || "Failed to deliver message. You can retry.");
+            }
+            if (isMountedRef.current) {
+                setMessages(getChatMessages(currentChatKey));
+            }
+        }
 
-        if (aiEvaluation.connectAdmin) {
-            setIsTyping(true);
-            window.setTimeout(() => {
+        inFlightSendRef.current = false;
+        if (isMountedRef.current) {
+            setIsSendingChat(false);
+        }
+
+        const asksForAdmin = /\b(admin|human|agent|person|representative|executive|manager)\b/i.test(text);
+        if (messageDelivered && (!adminConnected || asksForAdmin)) {
+            const orderObj = orders.find((o) => String(o.orderId || o.id) === String(selectedOrderId));
+            if (isMountedRef.current) setIsTyping(true);
+            const aiRes = await requestShopKartAiReply({
+                chatKey: currentChatKey,
+                message: text,
+                orderId: selectedOrderId,
+                order: orderObj,
+                requestMsgId: newMsg?.id || "",
+            });
+            if (isMountedRef.current) {
                 setIsTyping(false);
-                const aiMsg = sendSystemOrAiMessage({
-                    chatKey: currentChatKey,
-                    message: aiEvaluation.message,
-                    sender: "ai",
-                    extra: { connectAdmin: true },
-                });
-                if (aiMsg) {
-                    setMessages((prev) => {
-                        if (prev.some((m) => m.id === aiMsg.id)) return prev;
-                        return [...prev, aiMsg];
-                    });
+                if (aiRes?.chatMessage) {
+                    setMessages(getChatMessages(currentChatKey));
                 }
-            }, 600);
-        } else if (!adminConnected) {
-            setIsTyping(true);
-            window.setTimeout(() => {
-                setIsTyping(false);
-                const aiMsg = sendSystemOrAiMessage({
-                    chatKey: currentChatKey,
-                    message: aiEvaluation.message,
-                    sender: "ai",
-                });
-                if (aiMsg) {
-                    setMessages((prev) => {
-                        if (prev.some((m) => m.id === aiMsg.id)) return prev;
-                        return [...prev, aiMsg];
-                    });
-                }
-            }, 700);
+            }
+        }
+    };
+
+    const handleRetryMessage = async (msg) => {
+        setChatError("");
+        const res = await retrySupportMessage({
+            chatKey: currentChatKey,
+            messageObj: msg,
+            role: "customer",
+        });
+        if (isMountedRef.current) {
+            setMessages(getChatMessages(currentChatKey));
+            if (!res.ok) {
+                setChatError(res.error || "Retry failed.");
+            }
         }
     };
 
     // 7. Connect to Human Admin
-    const handleConnectAdmin = () => {
-        setAdminConnected(true);
+    const handleConnectAdmin = async () => {
+        setChatError("");
         const sysMsg = sendSystemOrAiMessage({
             chatKey: currentChatKey,
             message:
                 "Connecting you with ShopKart Admin Support. An executive has been alerted and will respond right here.",
             sender: "system",
+            role: "customer",
+            persist: true,
+            extra: { connectAdmin: true },
         });
 
         if (sysMsg) {
@@ -358,6 +527,18 @@ function SupportPage() {
                 if (prev.some((m) => m.id === sysMsg.id)) return prev;
                 return [...prev, sysMsg];
             });
+        }
+
+        if (sysMsg?.deliveryPromise) {
+            const res = await sysMsg.deliveryPromise;
+            if (!res?.ok && isMountedRef.current) {
+                setChatError(res?.error || "Unable to connect to Admin Support. Please retry once connected.");
+                return;
+            }
+        }
+
+        if (isMountedRef.current) {
+            setAdminConnected(true);
         }
 
         createAdminSupportAlert({
@@ -492,7 +673,6 @@ function SupportPage() {
                 ========================================================= */}
                 {activeTab === "tickets" && (
                     <div className="support-tickets-layout">
-                        {/* LEFT COLUMN: Create Ticket Form */}
                         <div className="support-ticket-form-card">
                             <div className="support-card-header">
                                 <PlusCircle size={20} className="text-primary" />
@@ -617,7 +797,6 @@ function SupportPage() {
                             </form>
                         </div>
 
-                        {/* RIGHT COLUMN: Ticket History List */}
                         <div className="support-ticket-list-card">
                             <div className="support-card-header flex-between">
                                 <div className="flex-align-gap">
@@ -647,6 +826,13 @@ function SupportPage() {
                                 </div>
                             )}
 
+                            {!token && (
+                                <div className="support-form-alert" style={{ margin: "10px 16px", background: "#eff6ff", color: "#1e40af" }}>
+                                    <AlertCircle size={14} />
+                                    <span>Sign in to sync your support tickets across devices.</span>
+                                </div>
+                            )}
+
                             {loadingTickets ? (
                                 <div className="support-loading-state">
                                     <RefreshCw size={28} className="spin-icon" />
@@ -668,7 +854,13 @@ function SupportPage() {
                                         const tId = t.ticketId || t.id;
                                         const status = t.status || "Open";
                                         const category = t.category || "General Inquiry";
-                                        const dateStr = t.createdAt ? new Date(t.createdAt).toLocaleDateString("en-IN", { month: "short", day: "numeric", year: "numeric" }) : "Recent";
+                                        const dateStr = t.createdAt
+                                            ? new Date(t.createdAt).toLocaleDateString("en-IN", {
+                                                  month: "short",
+                                                  day: "numeric",
+                                                  year: "numeric",
+                                              })
+                                            : "Recent";
 
                                         return (
                                             <div key={tId} className="support-ticket-item">
@@ -689,7 +881,7 @@ function SupportPage() {
                                                 </div>
 
                                                 <h4 className="ticket-subject">{t.subject}</h4>
-                                                <p className="ticket-snippet">{t.description || t.message || "No description provided."}</p>
+                                                <p className="ticket-snippet">{t.lastMessage || t.description || t.message || "No description provided."}</p>
 
                                                 <div className="ticket-item-footer">
                                                     <span className="ticket-date">
@@ -730,10 +922,26 @@ function SupportPage() {
                                             {selectedTicketId ? `Ticket #${selectedTicketId} Discussion` : "ShopKart Live Support Chat"}
                                         </h3>
                                         <p>
-                                            <span className="support-online-dot" />
-                                            {adminConnected
-                                                ? "ShopKart Support Executive is Active"
-                                                : "AI Assistant & Live Queue Active"}
+                                            <span
+                                                className="support-online-dot"
+                                                style={{
+                                                    background:
+                                                        connectionStatus === "connected"
+                                                            ? "#22c55e"
+                                                            : connectionStatus === "disconnected"
+                                                                ? "#ef4444"
+                                                                : "#f59e0b",
+                                                }}
+                                            />
+                                            {connectionStatus === "connected"
+                                                ? adminConnected
+                                                    ? "Connected · Live Dialogue with Admin Active"
+                                                    : "Connected · AI Assistant & Live Queue"
+                                                : connectionStatus === "disconnected"
+                                                    ? "Disconnected · Offline"
+                                                    : connectionStatus === "connecting"
+                                                        ? "Connecting to Support..."
+                                                        : "Reconnecting to Support..."}
                                         </p>
                                     </div>
                                 </div>
@@ -770,7 +978,10 @@ function SupportPage() {
                                 <select
                                     id="support-chat-order-select"
                                     value={selectedOrderId}
-                                    onChange={(e) => setSelectedOrderId(e.target.value)}
+                                    onChange={(e) => {
+                                        setSelectedTicketId("");
+                                        setSelectedOrderId(e.target.value);
+                                    }}
                                     aria-label="Inquiry Topic and Order Selection"
                                 >
                                     <option value="">General Inquiries &amp; Help</option>
@@ -791,9 +1002,35 @@ function SupportPage() {
                                 )}
                             </div>
 
+                            {chatError && (
+                                <div className="support-chat-error-strip">
+                                    <AlertCircle size={14} />
+                                    <span>{chatError}</span>
+                                    <button type="button" onClick={loadActiveChatHistory}>
+                                        Refresh
+                                    </button>
+                                </div>
+                            )}
+
                             {/* Chat Messages Timeline */}
                             <div className="support-chat-messages-container">
-                                {messages.length === 0 ? (
+                                {hasMoreMessages && (
+                                    <button
+                                        type="button"
+                                        className="support-load-older-btn"
+                                        onClick={handleLoadOlder}
+                                        disabled={loadingOlder}
+                                    >
+                                        {loadingOlder ? "Loading earlier messages..." : "Load earlier messages"}
+                                    </button>
+                                )}
+
+                                {loadingChat && messages.length === 0 ? (
+                                    <div className="support-chat-empty-msg">
+                                        <RefreshCw size={28} className="spin-icon" />
+                                        <p>Loading conversation history...</p>
+                                    </div>
+                                ) : messages.length === 0 ? (
                                     <div className="support-chat-empty-msg">
                                         <MessageCircle size={40} className="empty-chat-icon" />
                                         <h4>Start a Live Conversation</h4>
@@ -806,6 +1043,7 @@ function SupportPage() {
                                         const isCustomer = m.sender === "customer";
                                         const isAdmin = m.sender === "support" || m.sender === "admin";
                                         const isSystem = m.sender === "system";
+                                        const deliveryStatus = m.deliveryStatus || "sent";
 
                                         return (
                                             <div
@@ -840,7 +1078,7 @@ function SupportPage() {
                                                     </div>
                                                 )}
 
-                                                <div className="chat-bubble-content">
+                                                <div className={`chat-bubble-content ${deliveryStatus === "failed" ? "msg-failed" : ""}`}>
                                                     {m.message}
 
                                                     {m.connectAdmin && !adminConnected && (
@@ -856,20 +1094,43 @@ function SupportPage() {
                                                     )}
                                                 </div>
 
-                                                {!isSystem && m.createdAt && (
-                                                    <span className="chat-bubble-time">
-                                                        {new Date(m.createdAt).toLocaleTimeString([], {
-                                                            hour: "2-digit",
-                                                            minute: "2-digit",
-                                                        })}
-                                                    </span>
+                                                {!isSystem && (
+                                                    <div className="chat-bubble-meta-row">
+                                                        {m.createdAt && (
+                                                            <span className="chat-bubble-time">
+                                                                {new Date(m.createdAt).toLocaleTimeString([], {
+                                                                    hour: "2-digit",
+                                                                    minute: "2-digit",
+                                                                })}
+                                                            </span>
+                                                        )}
+                                                        {isCustomer && deliveryStatus === "sending" && (
+                                                            <span className="chat-delivery-state">
+                                                                <Clock size={10} /> Sending
+                                                            </span>
+                                                        )}
+                                                        {isCustomer && deliveryStatus === "sent" && (
+                                                            <span className="chat-delivery-state sent">
+                                                                <Check size={10} /> Delivered
+                                                            </span>
+                                                        )}
+                                                        {isCustomer && deliveryStatus === "failed" && (
+                                                            <button
+                                                                type="button"
+                                                                className="chat-delivery-retry-btn"
+                                                                onClick={() => handleRetryMessage(m)}
+                                                            >
+                                                                <RotateCw size={10} /> Failed · Retry
+                                                            </button>
+                                                        )}
+                                                    </div>
                                                 )}
                                             </div>
                                         );
                                     })
                                 )}
 
-                                {isTyping && (
+                                {(isTyping || adminTyping) && (
                                     <div className="chat-typing-indicator">
                                         <span className="chat-typing-dot" />
                                         <span className="chat-typing-dot" />
@@ -885,6 +1146,7 @@ function SupportPage() {
                                 <button
                                     type="button"
                                     className="quick-prompt-btn"
+                                    disabled={isSendingChat}
                                     onClick={() => handleSendChatMessage("Where is my order?")}
                                 >
                                     📦 Track Order
@@ -892,6 +1154,7 @@ function SupportPage() {
                                 <button
                                     type="button"
                                     className="quick-prompt-btn"
+                                    disabled={isSendingChat}
                                     onClick={() => handleSendChatMessage("When will my package be delivered?")}
                                 >
                                     🚚 Delivery Date
@@ -899,6 +1162,7 @@ function SupportPage() {
                                 <button
                                     type="button"
                                     className="quick-prompt-btn"
+                                    disabled={isSendingChat}
                                     onClick={() => handleSendChatMessage("How do I return or replace an item?")}
                                 >
                                     🔄 Return / Replace
@@ -930,11 +1194,11 @@ function SupportPage() {
                                 />
                                 <button
                                     type="submit"
-                                    disabled={!chatInput.trim()}
+                                    disabled={!chatInput.trim() || isSendingChat}
                                     aria-label="Send message"
                                 >
                                     <Send size={16} />
-                                    <span>Send</span>
+                                    <span>{isSendingChat ? "Sending..." : "Send"}</span>
                                 </button>
                             </form>
                         </div>

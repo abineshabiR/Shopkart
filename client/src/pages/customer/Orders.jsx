@@ -22,6 +22,7 @@ import {
 import CustomerHeader from "./CustomerHeader";
 import API_BASE_URL from "../../config/api";
 import { downloadOrderInvoice, getInvoiceDirectUrl } from "../../utils/invoiceDownloader";
+import { getRoleAuthToken, getSupportSocket } from "../../services/socketClient";
 import "./Orders.css";
 import "./HomeFooter.css";
 
@@ -113,42 +114,57 @@ function Orders() {
                         const ordEmail = String(
                             ord?.customer?.email || ord?.customerEmail || ord?.email || ""
                         ).trim().toLowerCase();
-                        return Boolean(ord.orderId) && (!currentEmail || !ordEmail || ordEmail === currentEmail);
+                        return Boolean(ord.orderId) && (currentEmail ? ordEmail === currentEmail : !ordEmail);
                     });
             }
         } catch {
             localOrdersList = [];
         }
 
-        const token = localStorage.getItem("shopkartToken");
-        if (token) {
-            try {
-                const res = await fetch(`${API_BASE_URL}/api/orders`, {
-                    headers: { Authorization: `Bearer ${token}` }
-                });
-
-                if (res.ok) {
-                    const data = await res.json();
-                    if (Array.isArray(data?.orders)) {
-                        const apiOrders = data.orders.map(normalizeOrder);
-                        const mergedMap = new Map();
-                        apiOrders.forEach((o) => mergedMap.set(String(o.orderId), o));
-                        localOrdersList.forEach((o) => {
-                            if (!mergedMap.has(String(o.orderId))) {
-                                mergedMap.set(String(o.orderId), o);
-                            }
-                        });
-
-                        const finalOrders = Array.from(mergedMap.values());
-                        setOrders(finalOrders);
-                        localStorage.setItem("shopkartOrders", JSON.stringify(finalOrders));
-                        setLoading(false);
-                        return;
-                    }
-                }
-            } catch (err) {
-                console.warn("Unable to fetch orders from server, using local cache:", err);
+        const token = getRoleAuthToken("customer");
+        if (!token) {
+            setOrders(localOrdersList);
+            if (localOrdersList.length === 0) {
+                setError("Please sign in to view your ShopKart order history.");
             }
+            setLoading(false);
+            return;
+        }
+
+        try {
+            const res = await fetch(`${API_BASE_URL}/api/orders`, {
+                headers: { Authorization: `Bearer ${token}` }
+            });
+
+            if (res.ok) {
+                const data = await res.json();
+                if (Array.isArray(data?.orders)) {
+                    const apiOrders = data.orders.map(normalizeOrder);
+                    const mergedMap = new Map();
+                    apiOrders.forEach((o) => mergedMap.set(String(o.orderId), o));
+                    localOrdersList.forEach((o) => {
+                        if (!mergedMap.has(String(o.orderId))) {
+                            mergedMap.set(String(o.orderId), o);
+                        }
+                    });
+
+                    const finalOrders = Array.from(mergedMap.values());
+                    setOrders(finalOrders);
+                    localStorage.setItem("shopkartOrders", JSON.stringify(finalOrders));
+                    setLoading(false);
+                    return;
+                }
+            } else {
+                const errData = await res.json().catch(() => ({}));
+                setError(
+                    res.status === 401
+                        ? "Your session has expired. Please sign in again to load your orders."
+                        : (errData.message || `Unable to load orders from server (HTTP ${res.status}).`)
+                );
+            }
+        } catch (err) {
+            console.warn("Unable to fetch orders from server, using local cache:", err);
+            setError("Unable to reach ShopKart server right now. Check your connection and retry.");
         }
 
         setOrders(localOrdersList);
@@ -156,9 +172,23 @@ function Orders() {
     };
 
     useEffect(() => {
-        fetchOrders();
+        const initTimer = setTimeout(() => {
+            void fetchOrders();
+        }, 0);
+        const custSocket = getSupportSocket("customer");
+        custSocket.on("orders:created", fetchOrders);
+        custSocket.on("orders:updated", fetchOrders);
         window.addEventListener("shopkart-orders-updated", fetchOrders);
-        return () => window.removeEventListener("shopkart-orders-updated", fetchOrders);
+        window.addEventListener("shopkartAuthChanged", fetchOrders);
+        window.addEventListener("focus", fetchOrders);
+        return () => {
+            clearTimeout(initTimer);
+            custSocket.off("orders:created", fetchOrders);
+            custSocket.off("orders:updated", fetchOrders);
+            window.removeEventListener("shopkart-orders-updated", fetchOrders);
+            window.removeEventListener("shopkartAuthChanged", fetchOrders);
+            window.removeEventListener("focus", fetchOrders);
+        };
     }, []);
 
     // Filter, search & sort pipeline
@@ -322,7 +352,10 @@ function Orders() {
                     return;
                 }
             } catch (err) {
-                console.warn("Backend cancel call failed, updating locally:", err);
+                console.warn("Backend cancel call failed:", err);
+                setCancelError("Unable to reach server while cancelling order. Please try again.");
+                setCancelling(false);
+                return;
             }
         }
 
@@ -424,7 +457,9 @@ function Orders() {
                 createdAt: new Date().toISOString()
             });
             localStorage.setItem(reqKey, JSON.stringify(existing));
-        } catch {}
+        } catch {
+            // ignore storage errors
+        }
 
         setSubmittingReturn(false);
         setReturnModalOrder(null);
@@ -573,6 +608,45 @@ function Orders() {
                         </div>
                     </div>
                 </div>
+
+                {/* Orders Error Banner */}
+                {error && (
+                    <div
+                        style={{
+                            marginBottom: "16px",
+                            padding: "12px 16px",
+                            borderRadius: "10px",
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: "12px",
+                            background: "#fef2f2",
+                            border: "1px solid #fecaca",
+                            color: "#991b1b",
+                            fontSize: "14px",
+                        }}
+                    >
+                        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                            <AlertCircle size={18} />
+                            <span>{error}</span>
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                            <button
+                                type="button"
+                                className="order-btn-secondary"
+                                style={{ padding: "6px 12px", fontSize: "13px" }}
+                                onClick={fetchOrders}
+                            >
+                                Retry
+                            </button>
+                            {error.toLowerCase().includes("sign in") && (
+                                <Link to="/login" className="order-btn-primary" style={{ padding: "6px 12px", fontSize: "13px" }}>
+                                    Sign In
+                                </Link>
+                            )}
+                        </div>
+                    </div>
+                )}
 
                 {/* Orders Content */}
                 {loading ? (

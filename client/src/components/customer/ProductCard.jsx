@@ -2,7 +2,6 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Heart, Star, ShoppingCart, ChevronRight, Zap } from "lucide-react";
 import { getProductImage } from "../../utils/customerProductImages";
-import { getCustomerCart, saveCustomerCart } from "../../utils/userStorage";
 import "./ProductCard.css";
 
 /**
@@ -31,6 +30,16 @@ export default function ProductCard({
 }) {
     const navigate = useNavigate();
     const [isProcessing, setIsProcessing] = useState(false);
+
+    const initialImage = product
+        ? (product.image ||
+            product.imageUrl ||
+            product.images?.[0] ||
+            product.imageUrls?.[0] ||
+            getProductImage(product))
+        : "";
+    const [imageSrc, setImageSrc] = useState(initialImage);
+    const [imageError, setImageError] = useState(false);
 
     if (!product) return null;
 
@@ -78,16 +87,6 @@ export default function ProductCard({
     const reviewCount = Number(
         product.reviewCount ?? product.reviews ?? product.ratingCount ?? 0
     );
-
-    // 8. Image Handling & Fallback
-    const initialImage =
-        product.image ||
-        product.imageUrl ||
-        product.images?.[0] ||
-        product.imageUrls?.[0] ||
-        getProductImage(product);
-    const [imageSrc, setImageSrc] = useState(initialImage);
-    const [imageError, setImageError] = useState(false);
 
     const handleImageError = () => {
         if (!imageError) {

@@ -48,12 +48,14 @@ function generateOrderInvoicePDF(order) {
             const subtotal = Number(order?.subtotalAmount ?? order?.subtotal ?? order?.totalAmount ?? 0);
             const deliveryCost = Number(order?.deliveryCost ?? order?.deliveryFee ?? 0);
             const coinsUsed = Number(order?.rewardCoinsUsed ?? 0);
-            const finalTotal = Number(order?.totalAmount ?? order?.total ?? subtotal + deliveryCost - coinsUsed);
+            const discount = Number(order?.discount ?? order?.couponDiscount ?? 0);
+            const finalTotal = Number(order?.totalAmount ?? order?.total ?? Math.max(0, subtotal + deliveryCost - coinsUsed - discount));
 
             const filePath = path.join(INVOICES_DIR, `ShopKart_Invoice_${orderId}.pdf`);
             const doc = new PDFDocument({ margin: 40, size: "A4" });
             const writeStream = fs.createWriteStream(filePath);
 
+            doc.on("error", reject);
             doc.pipe(writeStream);
 
             // ----------------------------------------------------
@@ -163,6 +165,10 @@ function generateOrderInvoicePDF(order) {
             } else {
                 products.forEach((item, index) => {
                     const rowHeight = 24;
+                    if (currentY + rowHeight > 640) {
+                        doc.addPage();
+                        currentY = 50;
+                    }
                     const isEven = index % 2 === 0;
 
                     doc.rect(40, currentY, 515, rowHeight).fillAndStroke(isEven ? "#ffffff" : "#f8fafc", "#f1f5f9");
@@ -190,11 +196,19 @@ function generateOrderInvoicePDF(order) {
             // ----------------------------------------------------
             // 4. SUMMARY / TOTALS SECTION
             // ----------------------------------------------------
+            if (currentY + 130 > 700) {
+                doc.addPage();
+                currentY = 50;
+            }
             const summaryY = currentY + 15;
             const summaryBoxX = 305;
             const summaryBoxWidth = 250;
+            const hasCoins = coinsUsed > 0;
+            const hasDiscount = discount > 0;
+            const extraRowsHeight = (hasCoins ? 14 : 0) + (hasDiscount ? 14 : 0);
+            const summaryHeight = 82 + extraRowsHeight;
 
-            doc.rect(summaryBoxX, summaryY, summaryBoxWidth, 90).fillAndStroke("#f8fafc", "#cbd5e1");
+            doc.rect(summaryBoxX, summaryY, summaryBoxWidth, summaryHeight).fillAndStroke("#f8fafc", "#cbd5e1");
 
             doc.fillColor("#475569")
                 .font("Helvetica")
@@ -207,29 +221,40 @@ function generateOrderInvoicePDF(order) {
                 .text(`Rs. ${subtotal.toFixed(2)}`, summaryBoxX + 120, summaryY + 10, { width: 115, align: "right" })
                 .text(deliveryCost > 0 ? `Rs. ${deliveryCost.toFixed(2)}` : "FREE", summaryBoxX + 120, summaryY + 24, { width: 115, align: "right" });
 
-            if (coinsUsed > 0) {
+            let offsetY = summaryY + 38;
+            if (hasCoins) {
                 doc.fillColor("#16a34a")
                     .font("Helvetica")
-                    .text(`Reward Coins Discount:`, summaryBoxX + 15, summaryY + 38);
+                    .text(`Reward Coins Discount:`, summaryBoxX + 15, offsetY);
                 doc.font("Helvetica-Bold")
-                    .text(`- Rs. ${coinsUsed.toFixed(2)}`, summaryBoxX + 120, summaryY + 38, { width: 115, align: "right" });
+                    .text(`- Rs. ${coinsUsed.toFixed(2)}`, summaryBoxX + 120, offsetY, { width: 115, align: "right" });
+                offsetY += 14;
+            }
+            if (hasDiscount) {
+                doc.fillColor("#16a34a")
+                    .font("Helvetica")
+                    .text(`Coupon Discount:`, summaryBoxX + 15, offsetY);
+                doc.font("Helvetica-Bold")
+                    .text(`- Rs. ${discount.toFixed(2)}`, summaryBoxX + 120, offsetY, { width: 115, align: "right" });
+                offsetY += 14;
             }
 
-            // Divider inside summary
-            doc.moveTo(summaryBoxX + 10, summaryY + 54).lineTo(summaryBoxX + summaryBoxWidth - 10, summaryY + 54).stroke("#cbd5e1");
+            const dividerY = offsetY + 4;
+            doc.moveTo(summaryBoxX + 10, dividerY).lineTo(summaryBoxX + summaryBoxWidth - 10, dividerY).stroke("#cbd5e1");
 
             // Final Total Highlight
-            doc.rect(summaryBoxX, summaryY + 58, summaryBoxWidth, 32).fill("#0f172a");
+            const totalBoxY = dividerY + 4;
+            doc.rect(summaryBoxX, totalBoxY, summaryBoxWidth, 32).fill("#0f172a");
 
             doc.fillColor("#ffffff")
                 .font("Helvetica-Bold")
                 .fontSize(10)
-                .text("TOTAL AMOUNT:", summaryBoxX + 15, summaryY + 68);
+                .text("TOTAL AMOUNT:", summaryBoxX + 15, totalBoxY + 10);
 
             doc.fillColor("#38bdf8")
                 .font("Helvetica-Bold")
                 .fontSize(11)
-                .text(`INR ${finalTotal.toFixed(2)}`, summaryBoxX + 120, summaryY + 67, { width: 115, align: "right" });
+                .text(`INR ${finalTotal.toFixed(2)}`, summaryBoxX + 120, totalBoxY + 9, { width: 115, align: "right" });
 
             // ----------------------------------------------------
             // 5. FOOTER & DECLARATION

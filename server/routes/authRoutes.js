@@ -17,21 +17,34 @@ const {
     getWishlist,
     toggleWishlist,
     syncWishlist,
+    updateCustomerStatus,
 } = require("../controllers/authController");
 
-const { verifyToken } = require("../middleware/authMiddleware");
+const { verifyToken, requireAdmin } = require("../middleware/authMiddleware");
 
 const router = express.Router();
 
 // GET ALL CUSTOMERS (ADMIN)
 router.get(
     "/customers",
+    verifyToken,
+    requireAdmin,
     getCustomers
 );
 
 router.get(
     "/users",
+    verifyToken,
+    requireAdmin,
     getCustomers
+);
+
+// UPDATE CUSTOMER ACCOUNT STATUS (ADMIN)
+router.patch(
+    "/customers/:id/status",
+    verifyToken,
+    requireAdmin,
+    updateCustomerStatus
 );
 
 

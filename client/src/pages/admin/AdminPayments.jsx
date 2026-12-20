@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
+import API_BASE_URL from "../../config/api";
+import { getRoleAuthToken } from "../../services/socketClient";
 import {
     getCustomerEmail,
     getCustomerName,
@@ -40,7 +42,11 @@ function normalizePaymentStatus(order) {
         return "Failed";
     }
 
-    if (["pending", "unpaid", "not paid"].includes(value)) {
+    if (["cancelled", "canceled"].includes(value)) {
+        return "Cancelled";
+    }
+
+    if (["pending", "unpaid", "not paid", "created"].includes(value)) {
         return "Pending";
     }
 
@@ -86,8 +92,9 @@ function getTransactionId(order) {
 }
 
 function AdminPayments() {
+    const [searchParams] = useSearchParams();
     const [orders, setOrders] = useState([]);
-    const [search, setSearch] = useState("");
+    const [search, setSearch] = useState(() => searchParams.get("search") || searchParams.get("orderId") || "");
     const [statusFilter, setStatusFilter] = useState("All");
     const [methodFilter, setMethodFilter] = useState("All");
     const [sortBy, setSortBy] = useState("newest");
@@ -98,24 +105,61 @@ function AdminPayments() {
     const [currentPage, setCurrentPage] = useState(1);
     const [pageSize, setPageSize] = useState(15);
 
-    const loadOrdersData = () => {
+    const loadOrdersData = async () => {
         try {
+            const adminToken = getRoleAuthToken("admin");
+            if (adminToken) {
+                const res = await fetch(`${API_BASE_URL}/api/payments`, {
+                    headers: { Authorization: `Bearer ${adminToken}` }
+                });
+                if (res.ok) {
+                    const data = await res.json();
+                    if (Array.isArray(data?.payments)) {
+                        const normalized = data.payments.map((p) => ({
+                            ...p,
+                            orderId: p.orderId || p.paymentId || "",
+                            paymentMethod: p.method || p.paymentMethod || "cod",
+                            paymentStatus: p.status || p.paymentStatus || "Pending",
+                            totalAmount: p.amount ?? p.totalAmount ?? 0,
+                        }));
+                        setOrders(normalized);
+                        setError("");
+                        return;
+                    }
+                }
+            }
             const savedOrders = readOrders();
             setOrders(Array.isArray(savedOrders) ? savedOrders : []);
             setError("");
         } catch (err) {
             console.error("Admin Payments load error:", err);
-            setError("Unable to load payment records. Please try again.");
+            const savedOrders = readOrders();
+            if (Array.isArray(savedOrders) && savedOrders.length > 0) {
+                setOrders(savedOrders);
+            } else {
+                setError("Unable to load payment records. Please try again.");
+            }
         }
     };
 
     useEffect(() => {
+        const paramSearch = searchParams.get("search") || searchParams.get("orderId");
+        if (paramSearch !== null) {
+            const t = setTimeout(() => setSearch(paramSearch), 0);
+            return () => clearTimeout(t);
+        }
+        return undefined;
+    }, [searchParams]);
+
+    useEffect(() => {
         const timer = setTimeout(() => {
-            loadOrdersData();
-            syncOrdersWithServer().then(() => loadOrdersData()).catch(() => {});
+            void loadOrdersData();
+            syncOrdersWithServer().then(() => void loadOrdersData()).catch(() => {});
         }, 0);
 
-        const handleSync = () => loadOrdersData();
+        const handleSync = () => {
+            void loadOrdersData();
+        };
         window.addEventListener("shopkart-orders-updated", handleSync);
         window.addEventListener("storage", handleSync);
 
@@ -147,6 +191,7 @@ function AdminPayments() {
         const pending = payments.filter((item) => item.status === "Pending");
         const refunded = payments.filter((item) => item.status === "Refunded");
         const failed = payments.filter((item) => item.status === "Failed");
+        const cancelled = payments.filter((item) => item.status === "Cancelled");
 
         return {
             totalCount: payments.length,
@@ -157,7 +202,8 @@ function AdminPayments() {
             pendingAmount: pending.reduce((sum, item) => sum + item.amount, 0),
             refundedCount: refunded.length,
             refundedAmount: refunded.reduce((sum, item) => sum + item.amount, 0),
-            failedCount: failed.length
+            failedCount: failed.length,
+            cancelledCount: cancelled.length,
         };
     }, [payments]);
 
@@ -240,7 +286,7 @@ function AdminPayments() {
                 <button
                     type="button"
                     className="admin-secondary-button"
-                    onClick={loadOrdersData}
+                    onClick={() => void loadOrdersData()}
                     style={{ fontSize: "12.5px" }}
                 >
                     ↻ Re-sync Records
@@ -323,6 +369,7 @@ function AdminPayments() {
                                 <option value="Pending">Pending / COD ({stats.pendingCount})</option>
                                 <option value="Refunded">Refunded ({stats.refundedCount})</option>
                                 <option value="Failed">Failed ({stats.failedCount})</option>
+                                <option value="Cancelled">Cancelled ({stats.cancelledCount || 0})</option>
                             </select>
                         </div>
 

@@ -66,6 +66,22 @@ const userSchema = new mongoose.Schema(
             default: "user"
         },
 
+        accountStatus: {
+            type: String,
+            enum: ["Active", "Blocked", "Suspended"],
+            default: "Active"
+        },
+
+        passwordResetVerifiedAt: {
+            type: Date,
+            default: null
+        },
+
+        passwordResetExpiresAt: {
+            type: Date,
+            default: null
+        },
+
         wishlist: [
             {
                 type: mongoose.Schema.Types.ObjectId,

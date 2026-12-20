@@ -22,7 +22,6 @@ import {
     saveCustomerCart,
     getCustomerWishlist,
     saveCustomerWishlist,
-    getItemKey,
 } from "../../utils/userStorage";
 import { showToast } from "../../components/common/Toast";
 import CustomerHeader from "./CustomerHeader";
@@ -170,35 +169,28 @@ function Home() {
         }
     });
 
-    // Fetch live products from MongoDB API
-    useEffect(() => {
-        let active = true;
-        const load = async () => {
-            try {
-                if (!getCachedProducts()) {
-                    setLoadingProducts(true);
-                }
-                const items = await getProducts();
-                if (active) {
-                    setProducts(Array.isArray(items) ? items : []);
-                    setProductsError(null);
-                }
-            } catch (err) {
-                console.error("Unable to load homepage products:", err);
-                if (active) {
-                    setProductsError("Unable to load featured products.");
-                }
-            } finally {
-                if (active) {
-                    setLoadingProducts(false);
-                }
+    // Fetch live products from MongoDB API (with manual retry support)
+    const loadHomeProducts = async (force = false) => {
+        try {
+            if (!getCachedProducts() || force) {
+                setLoadingProducts(true);
             }
-        };
+            setProductsError(null);
+            const items = await getProducts(force);
+            setProducts(Array.isArray(items) ? items : []);
+        } catch (err) {
+            console.error("Unable to load homepage products:", err);
+            setProductsError("Unable to load featured products. Please check your connection.");
+        } finally {
+            setLoadingProducts(false);
+        }
+    };
 
-        load();
-        return () => {
-            active = false;
-        };
+    useEffect(() => {
+        const timer = setTimeout(() => {
+            void loadHomeProducts(false);
+        }, 0);
+        return () => clearTimeout(timer);
     }, []);
 
     // Sync wishlist state across customer pages
@@ -377,7 +369,9 @@ function Home() {
 
         try {
             sessionStorage.setItem("shopkart_buynow_checkout", JSON.stringify(buyNowItem));
-        } catch {}
+        } catch {
+            // ignore storage errors
+        }
 
         const token = localStorage.getItem("shopkartToken");
         const isLoggedIn = localStorage.getItem("shopkartLoggedIn") === "true";
@@ -678,9 +672,13 @@ function Home() {
                             <div className="home-products-state-box">
                                 <h3>Unable to Load Products</h3>
                                 <p>{productsError}</p>
-                                <Link to="/search" className="home-button">
-                                    Browse All Products
-                                </Link>
+                                <button
+                                    type="button"
+                                    className="home-button"
+                                    onClick={() => loadHomeProducts(true)}
+                                >
+                                    Retry Loading Products
+                                </button>
                             </div>
                         ) : featuredProducts.length === 0 ? (
                             <div className="home-products-state-box">

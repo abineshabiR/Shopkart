@@ -28,6 +28,7 @@ import {
     normalizeOrderStatus,
     ORDER_STATUS
 } from "../../utils_admin";
+import { getSupportSocket } from "../../services/socketClient";
 
 // Safe initial cache retrieval to prevent UI flicker
 const getInitialCache = (key) => {
@@ -44,13 +45,13 @@ const getInitialCache = (key) => {
 };
 
 function AdminDashboard() {
-    const [orders, setOrders] = useState(() => getInitialCache("shopkartOrders"));
+    const [orders, setOrders] = useState(() => getInitialCache("shopkartAdminOrders"));
     const [products, setProducts] = useState(() => getInitialCache("shopkartProducts"));
     const [customers, setCustomers] = useState(() => getInitialCache("shopkartCustomers"));
     const [tickets, setTickets] = useState(() => getInitialCache("shopkartSupportRequests"));
     const [loading, setLoading] = useState(() => {
         // If we already have cached data, don't show full-page skeleton
-        const hasCache = getInitialCache("shopkartOrders").length > 0 || getInitialCache("shopkartProducts").length > 0;
+        const hasCache = getInitialCache("shopkartAdminOrders").length > 0 || getInitialCache("shopkartProducts").length > 0;
         return !hasCache;
     });
     const [refreshing, setRefreshing] = useState(false);
@@ -76,12 +77,19 @@ function AdminDashboard() {
                 if (ordersRes.ok) {
                     const data = await ordersRes.json();
                     fetchedOrders = Array.isArray(data.orders) ? data.orders : [];
-                    localStorage.setItem("shopkartOrders", JSON.stringify(fetchedOrders));
+                    localStorage.setItem("shopkartAdminOrders", JSON.stringify(fetchedOrders));
                 } else {
-                    fetchedOrders = getInitialCache("shopkartOrders");
+                    const errBody = await ordersRes.json().catch(() => ({}));
+                    setError(
+                        ordersRes.status === 401 || ordersRes.status === 403
+                            ? "Admin session expired or missing. Please sign in again to load live orders."
+                            : (errBody.message || `Unable to load orders (HTTP ${ordersRes.status}).`)
+                    );
+                    fetchedOrders = getInitialCache("shopkartAdminOrders");
                 }
             } catch {
-                fetchedOrders = getInitialCache("shopkartOrders");
+                setError("Unable to reach server for live orders. Showing cached records if available.");
+                fetchedOrders = getInitialCache("shopkartAdminOrders");
             }
             setOrders(fetchedOrders);
 
@@ -163,12 +171,18 @@ function AdminDashboard() {
         window.addEventListener("shopkart-customers-updated", handleUpdate);
         window.addEventListener("shopkart-support-requests-updated", handleUpdate);
 
+        const adminSocket = getSupportSocket("admin");
+        adminSocket.on("orders:created", handleUpdate);
+        adminSocket.on("orders:updated", handleUpdate);
+
         return () => {
             clearTimeout(timer);
             window.removeEventListener("shopkart-orders-updated", handleUpdate);
             window.removeEventListener("shopkart-products-updated", handleUpdate);
             window.removeEventListener("shopkart-customers-updated", handleUpdate);
             window.removeEventListener("shopkart-support-requests-updated", handleUpdate);
+            adminSocket.off("orders:created", handleUpdate);
+            adminSocket.off("orders:updated", handleUpdate);
         };
     }, [fetchAllData]);
 
@@ -191,18 +205,25 @@ function AdminDashboard() {
             return status === ORDER_STATUS.DELIVERED;
         }).length;
 
+        const getNumericStock = (p) => {
+            if (typeof p?.stock === "object" && p.stock !== null) {
+                return Number(p.stock.quantity ?? p.stock.count ?? p.stock.stock ?? 0) || 0;
+            }
+            return Number(p?.stock ?? 0) || 0;
+        };
+
         const lowStockProducts = products.filter((product) => {
-            const stock = Number(product.stock) || 0;
+            const stock = getNumericStock(product);
             return stock <= 5;
         });
 
         const outOfStockProducts = products.filter((product) => {
-            const stock = Number(product.stock) || 0;
+            const stock = getNumericStock(product);
             return stock <= 0;
         });
 
         const pendingSupport = tickets.filter((t) => {
-            return t.status === "Open" || t.status === "Waiting for Admin" || !t.adminRead;
+            return t.status === "Open" || t.status === "Waiting for Admin" || (Number(t.unreadCountAdmin) || 0) > 0;
         }).length;
 
         const avgOrderValue = validOrdersCount > 0 ? Math.round(totalRevenue / validOrdersCount) : 0;

@@ -133,6 +133,7 @@ export const normalizeProduct =
  * results restoration when returning from product details.
  */
 let productsCache = null;
+let inFlightProductsPromise = null;
 
 export function getCachedProducts() {
     return productsCache;
@@ -142,6 +143,42 @@ export function clearProductsCache() {
     productsCache = null;
 }
 
+async function fetchJsonWithRetry(url, timeoutMs = 12000, retries = 1) {
+    let lastError = null;
+    for (let attempt = 0; attempt <= retries; attempt++) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+            const response = await fetch(url, { signal: controller.signal });
+            clearTimeout(timer);
+
+            let data = {};
+            try {
+                data = await response.json();
+            } catch {
+                data = {};
+            }
+
+            if (!response.ok) {
+                const err = new Error(data.message || `Server returned HTTP ${response.status}`);
+                err.status = response.status;
+                throw err;
+            }
+            return data;
+        } catch (err) {
+            clearTimeout(timer);
+            lastError = err;
+            if (err?.status && err.status < 500) {
+                throw err;
+            }
+            if (attempt < retries) {
+                await new Promise((r) => setTimeout(r, 700));
+            }
+        }
+    }
+    throw lastError || new Error("Unable to reach product catalogue server");
+}
+
 /*
  * ---------------------------------------------------------
  * GET ALL PRODUCTS
@@ -149,44 +186,40 @@ export function clearProductsCache() {
  */
 export async function getProducts(forceRefresh = false) {
     if (productsCache && !forceRefresh) {
-        // Trigger background re-validation silently
-        fetch(API_BASE)
-            .then((res) => (res.ok ? res.json() : null))
-            .then((data) => {
-                if (Array.isArray(data?.products)) {
-                    productsCache = data.products.map(normalizeProduct);
-                }
-            })
-            .catch(() => {});
-
+        // Trigger background re-validation only when no fetch is already running
+        if (!inFlightProductsPromise) {
+            inFlightProductsPromise = fetchJsonWithRetry(API_BASE, 12000, 0)
+                .then((data) => {
+                    if (Array.isArray(data?.products)) {
+                        productsCache = data.products.map(normalizeProduct);
+                    }
+                    return productsCache;
+                })
+                .catch(() => productsCache)
+                .finally(() => {
+                    inFlightProductsPromise = null;
+                });
+        }
         return productsCache;
     }
 
-    const response =
-        await fetch(
-            API_BASE
-        );
-
-    const data =
-        await response.json();
-
-    if (!response.ok) {
-        throw new Error(
-            data.message ||
-            "Unable to load products"
-        );
+    if (inFlightProductsPromise && !forceRefresh) {
+        return inFlightProductsPromise;
     }
 
-    const normalized = Array.isArray(
-        data.products
-    )
-        ? data.products.map(
-            normalizeProduct
-        )
-        : [];
+    inFlightProductsPromise = fetchJsonWithRetry(API_BASE, 12000, 1)
+        .then((data) => {
+            const normalized = Array.isArray(data?.products)
+                ? data.products.map(normalizeProduct)
+                : [];
+            productsCache = normalized;
+            return normalized;
+        })
+        .finally(() => {
+            inFlightProductsPromise = null;
+        });
 
-    productsCache = normalized;
-    return normalized;
+    return inFlightProductsPromise;
 }
 
 
@@ -199,23 +232,11 @@ export async function getProducts(forceRefresh = false) {
 export async function getProduct(
     id
 ) {
-    const response =
-        await fetch(
-            `${API_BASE}/${encodeURIComponent(id)}`
-        );
+    const data = await fetchJsonWithRetry(`${API_BASE}/${encodeURIComponent(id)}`, 10000, 1);
 
-
-    const data =
-        await response.json();
-
-
-    if (!response.ok) {
-        throw new Error(
-            data.message ||
-            "Product not found"
-        );
+    if (!data?.product) {
+        throw new Error(data?.message || "Product not found");
     }
-
 
     return normalizeProduct(
         data.product

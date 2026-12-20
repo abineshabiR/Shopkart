@@ -13,7 +13,7 @@ const {
     downloadInvoice,
 } = require("../controllers/orderController");
 
-const { verifyToken, optionalToken } = require("../middleware/authMiddleware");
+const { verifyToken, requireAdmin, optionalToken } = require("../middleware/authMiddleware");
 
 const router = express.Router();
 
@@ -28,6 +28,14 @@ router.get("/", verifyToken, getOrders);
  * Create and persist a new order in MongoDB (strictly authenticated).
  */
 router.post("/", verifyToken, createOrder);
+
+/*
+ * WhatsApp Order & Delivery Management Routes (registered before /:orderId wildcard)
+ */
+router.post("/confirm-whatsapp", verifyToken, sendOrderConfirmation);
+router.post("/shipment-update-whatsapp", verifyToken, requireAdmin, sendShipmentUpdate);
+router.get("/whatsapp-deliveries/:orderId", verifyToken, requireAdmin, getOrderDeliveries);
+router.post("/retry-whatsapp/:deliveryId", verifyToken, requireAdmin, retryWhatsAppDelivery);
 
 /*
  * GET /api/orders/:orderId/invoice
@@ -49,40 +57,14 @@ router.post("/:orderId/cancel", verifyToken, cancelOrder);
 
 /*
  * POST /api/orders/:orderId/return
- * Customer return / replacement request
+ * Customer return / replacement request (ownership checked in controller)
  */
 router.post("/:orderId/return", verifyToken, requestReturn);
 
 /*
  * PUT /api/orders/:orderId
- * Update order status or shipment details in MongoDB.
+ * Update order status or shipment details in MongoDB (admin only).
  */
-router.put("/:orderId", updateOrder);
-
-/*
- * POST /api/orders/confirm-whatsapp
- * Send order-confirmation WhatsApp message.
- * Called by the Checkout page after saving the order to localStorage.
- */
-router.post("/confirm-whatsapp", sendOrderConfirmation);
-
-/*
- * POST /api/orders/shipment-update-whatsapp
- * Send shipment-status update WhatsApp message.
- * Called by the Admin Orders page when status is changed.
- */
-router.post("/shipment-update-whatsapp", sendShipmentUpdate);
-
-/*
- * GET /api/orders/whatsapp-deliveries/:orderId
- * Retrieve all WhatsApp delivery records for a given order (admin/debug).
- */
-router.get("/whatsapp-deliveries/:orderId", getOrderDeliveries);
-
-/*
- * POST /api/orders/retry-whatsapp/:deliveryId
- * Retry a failed WhatsApp delivery (admin).
- */
-router.post("/retry-whatsapp/:deliveryId", retryWhatsAppDelivery);
+router.put("/:orderId", verifyToken, requireAdmin, updateOrder);
 
 module.exports = router;

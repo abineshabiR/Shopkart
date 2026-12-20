@@ -3,6 +3,7 @@ const User = require("../models/User");
 const Notification = require("../models/Notification");
 const ProductNotification = require("../models/ProductNotification");
 const { dispatchWishlistWhatsAppAlert } = require("./whatsappService");
+const { emitNotificationCreated } = require("./supportSocketService");
 
 /**
  * Service to notify wishlisting customers when a product's price or stock availability changes.
@@ -174,6 +175,7 @@ async function notifyWishlistCustomersOnProductUpdate({ previousProduct, updated
                             isRead: false,
                         });
                         createdNotifications.push(notif);
+                        emitNotificationCreated(notif);
                     }
                 } catch (err) {
                     if (err.code !== 11000) {
@@ -235,6 +237,7 @@ async function notifyWishlistCustomersOnProductUpdate({ previousProduct, updated
                             isRead: false,
                         });
                         createdNotifications.push(notif);
+                        emitNotificationCreated(notif);
                     }
                 } catch (err) {
                     if (err.code !== 11000) {

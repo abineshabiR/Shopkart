@@ -100,9 +100,14 @@ function AdminShipments() {
     const loadShipments = useCallback(async () => {
         try {
             setLoading(true);
-            await syncOrdersWithServer();
-            const loaded = readOrders();
+            const syncRes = await syncOrdersWithServer();
+            const loaded = syncRes?.ok && Array.isArray(syncRes.orders) ? syncRes.orders : readOrders();
             setOrders(Array.isArray(loaded) ? loaded : []);
+            if (syncRes && !syncRes.ok && syncRes.error) {
+                setErrorMsg(syncRes.error);
+            } else {
+                setErrorMsg("");
+            }
 
             if (routeOrderId) {
                 const found = loaded.find((o) => getOrderId(o) === routeOrderId);
@@ -112,6 +117,7 @@ function AdminShipments() {
             }
         } catch (err) {
             console.error("Error loading shipments:", err);
+            setErrorMsg(err?.message || "Unable to load shipments.");
         } finally {
             setLoading(false);
         }

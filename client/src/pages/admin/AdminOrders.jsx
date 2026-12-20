@@ -22,6 +22,7 @@ import {
     updateOrderOnServer,
     getAdminAuthHeader
 } from "../../utils_admin";
+import { getSupportSocket } from "../../services/socketClient";
 
 function normalizePaymentMethod(order) {
     const val = String(order?.paymentMethod || order?.paymentMode || order?.payment?.method || "").trim().toLowerCase();
@@ -57,34 +58,55 @@ function AdminOrders() {
     const [currentPage, setCurrentPage] = useState(1);
     const [pageSize, setPageSize] = useState(15);
 
-    const loadOrders = () => {
+    const loadOrdersFromCache = () => {
         try {
             const savedOrders = readOrders();
             setOrders(Array.isArray(savedOrders) ? savedOrders : []);
-            setError("");
         } catch (err) {
             console.error("Admin Orders Load Error:", err);
             setOrders([]);
-            setError("Unable to load orders. Please try again.");
+            setError("Unable to load cached orders. Please refresh.");
+        }
+    };
+
+    const refreshOrdersFromServer = async () => {
+        const res = await syncOrdersWithServer();
+        if (res?.ok) {
+            setOrders(Array.isArray(res.orders) ? res.orders : []);
+            setError("");
+        } else {
+            loadOrdersFromCache();
+            if (res?.error) {
+                setError(res.error);
+            }
         }
     };
 
     useEffect(() => {
         const timer = setTimeout(() => {
-            loadOrders();
-            syncOrdersWithServer().then(() => loadOrders()).catch(() => {});
+            loadOrdersFromCache();
+            refreshOrdersFromServer();
         }, 0);
 
-        const handleSync = () => loadOrders();
-        window.addEventListener("shopkart-orders-updated", handleSync);
-        window.addEventListener("shopkartOrdersUpdated", handleSync);
-        window.addEventListener("storage", handleSync);
+        const handleCacheSync = () => loadOrdersFromCache();
+        const handleRealtimeOrder = () => refreshOrdersFromServer();
+        const adminSocket = getSupportSocket("admin");
+        adminSocket.on("orders:created", handleRealtimeOrder);
+        adminSocket.on("orders:updated", handleRealtimeOrder);
+
+        window.addEventListener("shopkart-orders-updated", handleCacheSync);
+        window.addEventListener("shopkartOrdersUpdated", handleCacheSync);
+        window.addEventListener("storage", handleCacheSync);
+        window.addEventListener("focus", handleRealtimeOrder);
 
         return () => {
             clearTimeout(timer);
-            window.removeEventListener("shopkart-orders-updated", handleSync);
-            window.removeEventListener("shopkartOrdersUpdated", handleSync);
-            window.removeEventListener("storage", handleSync);
+            adminSocket.off("orders:created", handleRealtimeOrder);
+            adminSocket.off("orders:updated", handleRealtimeOrder);
+            window.removeEventListener("shopkart-orders-updated", handleCacheSync);
+            window.removeEventListener("shopkartOrdersUpdated", handleCacheSync);
+            window.removeEventListener("storage", handleCacheSync);
+            window.removeEventListener("focus", handleRealtimeOrder);
         };
     }, []);
 
@@ -305,7 +327,7 @@ function AdminOrders() {
                     <button
                         type="button"
                         className="admin-secondary-button"
-                        onClick={loadOrders}
+                        onClick={refreshOrdersFromServer}
                         style={{ fontSize: "12.5px" }}
                     >
                         ↻ Refresh Orders

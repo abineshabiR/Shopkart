@@ -15,6 +15,7 @@ import {
     syncProductNotificationsFromServer,
 } from "../../utils/customerNotifications";
 import API_BASE_URL from "../../config/api";
+import { getRoleAuthToken, getSupportSocket } from "../../services/socketClient";
 
 import {
     getProductImage,
@@ -52,6 +53,10 @@ function getNotificationType(notification) {
 
 
 function getNotificationTitle(notification) {
+    if (notification?.title) {
+        return notification.title;
+    }
+
     const type = getNotificationType(notification);
 
     if (type.includes("price")) {
@@ -69,7 +74,7 @@ function getNotificationTitle(notification) {
         return "Back in Stock";
     }
 
-    if (type.includes("order")) {
+    if (type.includes("order") || type.includes("shipment")) {
         return "Order Update";
     }
 
@@ -81,10 +86,11 @@ function getNotificationTitle(notification) {
         return "Reward Points";
     }
 
-    return (
-        notification?.title ||
-        "ShopKart Notification"
-    );
+    if (type.includes("support")) {
+        return "Customer Support";
+    }
+
+    return "ShopKart Notification";
 }
 
 
@@ -103,12 +109,22 @@ function getNotificationIcon(notification) {
         return "⚠️";
     }
 
-    if (type.includes("order")) {
-        return "🛍️";
+    if (type.includes("support")) {
+        return "💬";
     }
 
     if (type.includes("payment")) {
         return "💳";
+    }
+
+    if (
+        type.includes("order") ||
+        type.includes("shipment") ||
+        type.includes("shipped") ||
+        type.includes("packed") ||
+        type.includes("delivered")
+    ) {
+        return "🛍️";
     }
 
     if (type.includes("reward")) {
@@ -116,6 +132,75 @@ function getNotificationIcon(notification) {
     }
 
     return "🔔";
+}
+
+
+function resolveCustomerDestination(notification) {
+    const type = getNotificationType(notification);
+    const meta = notification?.metadata && typeof notification.metadata === "object"
+        ? notification.metadata
+        : {};
+    const orderId = String(notification?.orderId || meta.orderId || "").trim();
+    const productId = String(
+        notification?.productId ||
+        notification?.product?._id ||
+        notification?.product?.id ||
+        notification?.product?.productId ||
+        meta.productId ||
+        ""
+    ).trim();
+    const chatKey = String(notification?.chatKey || meta.chatKey || "").trim();
+    const ticketId = String(notification?.ticketId || meta.ticketId || "").trim();
+
+    if (type.includes("support") || chatKey || ticketId) {
+        const params = new URLSearchParams();
+        params.set("tab", "chat");
+        if (chatKey) params.set("chatKey", chatKey);
+        if (ticketId) params.set("ticketId", ticketId);
+        if (orderId) params.set("orderId", orderId);
+        return { route: `/support?${params.toString()}`, label: "Open Support Chat" };
+    }
+
+    if (type.includes("price") || type.includes("stock") || type.includes("back")) {
+        if (productId) {
+            return { route: `/product/${encodeURIComponent(productId)}`, label: "View Product" };
+        }
+        return { route: "/wishlist", label: "View Wishlist" };
+    }
+
+    if (
+        type.includes("order") ||
+        type.includes("shipment") ||
+        type.includes("shipped") ||
+        type.includes("packed") ||
+        type.includes("processing") ||
+        type.includes("out for") ||
+        type.includes("delivered") ||
+        type.includes("cancel") ||
+        type.includes("return") ||
+        type.includes("payment")
+    ) {
+        if (orderId) {
+            return { route: `/orders/${encodeURIComponent(orderId)}`, label: "View Order" };
+        }
+        return { route: "/orders", label: "View Orders" };
+    }
+
+    if (type.includes("reward")) {
+        if (orderId) {
+            return { route: `/orders/${encodeURIComponent(orderId)}`, label: "View Order" };
+        }
+        return { route: "/account", label: "View Rewards" };
+    }
+
+    if (orderId) {
+        return { route: `/orders/${encodeURIComponent(orderId)}`, label: "View Order" };
+    }
+    if (productId) {
+        return { route: `/product/${encodeURIComponent(productId)}`, label: "View Product" };
+    }
+
+    return { route: null, label: "View Details" };
 }
 
 
@@ -344,8 +429,9 @@ function Notifications() {
         setSearch,
     ] = useState("");
 
-    const [isLoading, setIsLoading] = useState(Boolean(localStorage.getItem("shopkartToken")));
+    const [isLoading, setIsLoading] = useState(Boolean(getRoleAuthToken("customer")));
     const [apiError, setApiError] = useState(null);
+    const [selectedNotification, setSelectedNotification] = useState(null);
 
 
     /* ========================================================
@@ -353,7 +439,7 @@ function Notifications() {
     ======================================================== */
 
     const loadNotifications = async () => {
-        const token = localStorage.getItem("shopkartToken");
+        const token = getRoleAuthToken("customer");
         if (token) {
             setApiError(null);
             try {
@@ -371,22 +457,32 @@ function Notifications() {
                         type: item.type || "general",
                         title: item.title,
                         message: item.message,
-                        orderId: item.orderId || "",
+                        orderId: item.orderId || item.metadata?.orderId || "",
                         read: Boolean(item.read || item.isRead),
                         isRead: Boolean(item.read || item.isRead),
                         createdAt: item.createdAt,
-                        productId: item.productId,
+                        productId: item.productId || item.metadata?.productId || "",
                         productName: item.productName,
                         productImage: item.productImage,
                         oldPrice: item.oldPrice,
                         newPrice: item.newPrice,
                         stock: item.newStock ?? item.stock,
+                        metadata: item.metadata && typeof item.metadata === "object" ? item.metadata : {},
                     }));
-                    setNotifications(serverItems);
+                    const existingLocal = getCustomerNotifications();
+                    const serverIds = new Set(serverItems.map((s) => String(s._id || s.id)));
+                    const extraLocal = Array.isArray(existingLocal)
+                        ? existingLocal.filter((item) => {
+                            const idStr = String(item?.id || "");
+                            return !item?._id && idStr.startsWith("customer-notification-") && !serverIds.has(idStr);
+                        })
+                        : [];
+                    const combinedItems = [...serverItems, ...extraLocal];
+                    setNotifications(combinedItems);
                     setUnreadNotifications(
-                        serverItems.filter((item) => !item.read && !item.isRead).length
+                        combinedItems.filter((item) => !item.read && !item.isRead).length
                     );
-                    saveCustomerNotifications(serverItems);
+                    saveCustomerNotifications(combinedItems);
                 }
             } catch (err) {
                 console.error("Failed to load notifications from server:", err);
@@ -482,8 +578,14 @@ function Notifications() {
             }
         );
 
+        const custSocket = getSupportSocket("customer");
+        custSocket.on("notification:created", handleUpdate);
+        custSocket.on("notification:updated", handleUpdate);
+
         return () => {
             active = false;
+            custSocket.off("notification:created", handleUpdate);
+            custSocket.off("notification:updated", handleUpdate);
 
             events.forEach(
                 (eventName) => {
@@ -635,9 +737,9 @@ function Notifications() {
             updatedNotifications.filter((item) => !item.read && !item.isRead).length
         );
 
-        const token = localStorage.getItem("shopkartToken");
-        if (token && (notification._id || notification.id)) {
-            const backendId = notification._id || notification.id;
+        const token = getRoleAuthToken("customer");
+        const backendId = notification._id || notification.id;
+        if (token && backendId && /^[0-9a-fA-F]{24}$/.test(String(backendId))) {
             try {
                 await fetch(`${API_BASE_URL}/api/notifications/${backendId}/read`, {
                     method: "PATCH",
@@ -646,6 +748,19 @@ function Notifications() {
             } catch (err) {
                 console.error("Error updating notification status on server:", err);
             }
+        }
+    };
+
+    const handleNotificationClick = async (notification) => {
+        if (!notification) return;
+        if (!notification.read) {
+            await markAsRead(notification);
+        }
+        const dest = resolveCustomerDestination(notification);
+        if (dest.route) {
+            navigate(dest.route);
+        } else {
+            setSelectedNotification(notification);
         }
     };
 
@@ -665,7 +780,7 @@ function Notifications() {
         setNotifications(updatedNotifications);
         setUnreadNotifications(0);
 
-        const token = localStorage.getItem("shopkartToken");
+        const token = getRoleAuthToken("customer");
         if (token) {
             try {
                 await fetch(`${API_BASE_URL}/api/notifications/read-all`, {
@@ -688,7 +803,7 @@ function Notifications() {
         setNotifications([]);
         setUnreadNotifications(0);
 
-        const token = localStorage.getItem("shopkartToken");
+        const token = getRoleAuthToken("customer");
         if (token) {
             try {
                 await fetch(`${API_BASE_URL}/api/notifications/clear`, {
@@ -703,29 +818,6 @@ function Notifications() {
 
 
     /* ========================================================
-       BUY / VIEW PRODUCT
-    ======================================================== */
-
-    const openProduct = (notification) => {
-        const productId =
-            notification?.productId ||
-            notification?.product?._id ||
-            notification?.product?.id ||
-            notification?.product?.productId;
-
-        if (productId) {
-            navigate(
-                `/product/${encodeURIComponent(
-                    productId
-                )}`
-            );
-
-            return;
-        }
-
-        navigate("/home");
-    };
-        /* ========================================================
        LOADING & ERROR & EMPTY STATES
     ======================================================== */
 
@@ -901,12 +993,24 @@ function Notifications() {
                 <div className="notification-list">
 
                     {normalizedNotifications.map(
-                        (notification) => (
+                        (notification) => {
+                            const destination = resolveCustomerDestination(notification);
+                            return (
 
                             <article
                                 key={
                                     notification.id
                                 }
+                                role="button"
+                                tabIndex={0}
+                                onClick={() => handleNotificationClick(notification)}
+                                onKeyDown={(e) => {
+                                    if (e.key === "Enter" || e.key === " ") {
+                                        e.preventDefault();
+                                        handleNotificationClick(notification);
+                                    }
+                                }}
+                                style={{ cursor: "pointer" }}
                                 className={`notification-card ${
                                     notification.read
                                         ? "read"
@@ -1039,11 +1143,10 @@ function Notifications() {
                                             {notification.productId && (
                                                 <button
                                                     type="button"
-                                                    onClick={() =>
-                                                        openProduct(
-                                                            notification
-                                                        )
-                                                    }
+                                                    onClick={(event) => {
+                                                        event.stopPropagation();
+                                                        handleNotificationClick(notification);
+                                                    }}
                                                     className="notification-view-product"
                                                 >
                                                     View Product
@@ -1056,14 +1159,24 @@ function Notifications() {
 
                                     <div className="notification-bottom-row">
 
+                                        <button
+                                            type="button"
+                                            onClick={(event) => {
+                                                event.stopPropagation();
+                                                handleNotificationClick(notification);
+                                            }}
+                                            className="notification-view-product"
+                                        >
+                                            {destination.label} →
+                                        </button>
+
                                         {!notification.read && (
                                             <button
                                                 type="button"
-                                                onClick={() =>
-                                                    markAsRead(
-                                                        notification
-                                                    )
-                                                }
+                                                onClick={(event) => {
+                                                    event.stopPropagation();
+                                                    markAsRead(notification);
+                                                }}
                                                 className="notification-read-button"
                                             >
                                                 Mark as read
@@ -1082,10 +1195,67 @@ function Notifications() {
 
                             </article>
 
-                        )
+                            );
+                        }
                     )}
 
                 </div>
+
+                {selectedNotification && (
+                    <div
+                        style={{
+                            position: "fixed",
+                            inset: 0,
+                            background: "rgba(15, 23, 42, 0.52)",
+                            zIndex: 1000,
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            padding: "20px",
+                        }}
+                        onClick={() => setSelectedNotification(null)}
+                    >
+                        <div
+                            style={{
+                                width: "min(520px, 100%)",
+                                background: "#ffffff",
+                                borderRadius: "16px",
+                                padding: "24px",
+                                boxShadow: "0 20px 60px rgba(15, 23, 42, 0.25)",
+                            }}
+                            onClick={(e) => e.stopPropagation()}
+                        >
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "10px" }}>
+                                <h2 style={{ margin: 0, fontSize: "18px", color: "#0f172a" }}>
+                                    {selectedNotification.icon} {selectedNotification.title}
+                                </h2>
+                                <button
+                                    type="button"
+                                    onClick={() => setSelectedNotification(null)}
+                                    style={{ background: "transparent", border: "none", fontSize: "18px", cursor: "pointer", color: "#64748b" }}
+                                    aria-label="Close notification details"
+                                >
+                                    ✕
+                                </button>
+                            </div>
+                            <p style={{ margin: "0 0 12px", fontSize: "12px", color: "#64748b" }}>
+                                {selectedNotification.date}
+                            </p>
+                            <p style={{ margin: "0 0 18px", fontSize: "14px", color: "#334155", lineHeight: 1.6 }}>
+                                {selectedNotification.message}
+                            </p>
+                            <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px" }}>
+                                <button
+                                    type="button"
+                                    className="notification-action-button"
+                                    onClick={() => setSelectedNotification(null)}
+                                >
+                                    Close
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                )}
 
             </main>
 

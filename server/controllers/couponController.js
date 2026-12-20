@@ -1,3 +1,4 @@
+const mongoose = require("mongoose");
 const Coupon = require("../models/Coupon");
 
 const INITIAL_COUPONS = [
@@ -45,8 +46,10 @@ const INITIAL_COUPONS = [
     }
 ];
 
-// Ensure initial verified coupons exist
+let initialCouponsChecked = false;
 async function ensureInitialCoupons() {
+    if (initialCouponsChecked || mongoose.connection.readyState !== 1) return;
+    initialCouponsChecked = true;
     try {
         const count = await Coupon.countDocuments({});
         if (count === 0) {
@@ -54,11 +57,10 @@ async function ensureInitialCoupons() {
             console.log("Seeded initial valid ShopKart coupons into MongoDB");
         }
     } catch (err) {
+        initialCouponsChecked = false;
         console.warn("Coupon auto-seed error:", err.message);
     }
 }
-
-ensureInitialCoupons();
 
 function normalizeCouponData(c) {
     const minOrder = Number(c.minimumOrder ?? c.minPurchaseAmount ?? c.minOrder ?? 0) || 0;
@@ -66,7 +68,7 @@ function normalizeCouponData(c) {
     const maxDisc = Number(c.maximumDiscount ?? c.maxDiscount ?? 0) || 0;
     const discType = String(c.discountType || "percentage").toLowerCase().includes("flat") || String(c.discountType).toLowerCase().includes("fixed") ? "fixed" : "percentage";
     const expiry = c.endDate || c.expiryDate || c.validUntil || null;
-    const isAct = c.status ? (c.status === "Active") : (c.isActive !== false && c.active !== false);
+    const isAct = (c.status ? c.status === "Active" : true) && c.isActive !== false && c.active !== false;
 
     return {
         id: c._id || c.id,
@@ -89,6 +91,7 @@ function normalizeCouponData(c) {
 // GET /api/coupons
 exports.getCoupons = async (req, res) => {
     try {
+        await ensureInitialCoupons();
         const coupons = await Coupon.find({}).sort({ createdAt: -1 }).lean();
         return res.json({
             success: true,
@@ -107,7 +110,8 @@ exports.getCoupons = async (req, res) => {
 // POST /api/coupons/validate
 exports.validateCoupon = async (req, res) => {
     try {
-        const { code } = req.body;
+        await ensureInitialCoupons();
+        const { code } = req.body || {};
         const cleanCode = String(code || "").trim().toUpperCase();
         const rawAmount = req.body.orderAmount ?? req.body.orderTotal ?? req.body.totalAmount ?? req.body.subtotal ?? 0;
         const orderAmount = Number(rawAmount) || 0;
@@ -206,14 +210,50 @@ exports.validateCoupon = async (req, res) => {
     }
 };
 
+function pickCouponFields(body = {}) {
+    const allowed = [
+        "code",
+        "description",
+        "discountType",
+        "discountValue",
+        "value",
+        "minimumOrder",
+        "minPurchaseAmount",
+        "maximumDiscount",
+        "maxDiscount",
+        "startDate",
+        "validFrom",
+        "endDate",
+        "expiryDate",
+        "usageLimit",
+        "status",
+        "active",
+        "isActive",
+    ];
+    const data = {};
+    for (const key of allowed) {
+        if (body[key] !== undefined) data[key] = body[key];
+    }
+    if (data.code) {
+        data.code = String(data.code).trim().toUpperCase();
+    }
+    if (data.status !== undefined && data.active === undefined) {
+        data.active = data.status === "Active";
+        data.isActive = data.status === "Active";
+    } else if (data.active !== undefined && data.status === undefined) {
+        data.status = data.active ? "Active" : "Inactive";
+        data.isActive = Boolean(data.active);
+    }
+    return data;
+}
+
 // POST /api/coupons
 exports.createCoupon = async (req, res) => {
     try {
-        const data = { ...req.body };
-        if (data.code) {
-            data.code = String(data.code).trim().toUpperCase();
+        const data = pickCouponFields(req.body || {});
+        if (!data.code) {
+            return res.status(400).json({ success: false, message: "Coupon code is required." });
         }
-        delete data._id;
 
         const coupon = await Coupon.create(data);
         return res.status(201).json({
@@ -222,9 +262,10 @@ exports.createCoupon = async (req, res) => {
             coupon
         });
     } catch (error) {
-        return res.status(500).json({
+        const status = error?.code === 11000 || error?.name === "ValidationError" ? 400 : 500;
+        return res.status(status).json({
             success: false,
-            message: error.message || "Failed to create coupon"
+            message: error?.code === 11000 ? "Coupon code already exists." : (error.message || "Failed to create coupon")
         });
     }
 };
@@ -232,21 +273,29 @@ exports.createCoupon = async (req, res) => {
 // PUT /api/coupons/:id
 exports.updateCoupon = async (req, res) => {
     try {
-        const id = req.params.id;
-        const data = { ...req.body };
-        if (data.code) {
-            data.code = String(data.code).trim().toUpperCase();
+        const id = String(req.params.id || "").trim();
+        if (!mongoose.Types.ObjectId.isValid(id) || !/^[0-9a-fA-F]{24}$/.test(id)) {
+            return res.status(400).json({ success: false, message: "Invalid coupon ID format." });
         }
-        delete data._id;
 
-        const coupon = await Coupon.findByIdAndUpdate(id, data, { returnDocument: "after" });
+        const data = pickCouponFields(req.body || {});
+        const coupon = await Coupon.findByIdAndUpdate(
+            id,
+            { $set: data },
+            { returnDocument: "after", runValidators: true }
+        );
+        if (!coupon) {
+            return res.status(404).json({ success: false, message: "Coupon not found." });
+        }
+
         return res.json({
             success: true,
             message: "Coupon updated successfully",
             coupon
         });
     } catch (error) {
-        return res.status(500).json({
+        const status = error?.code === 11000 || error?.name === "ValidationError" ? 400 : 500;
+        return res.status(status).json({
             success: false,
             message: error.message || "Failed to update coupon"
         });
@@ -256,8 +305,16 @@ exports.updateCoupon = async (req, res) => {
 // DELETE /api/coupons/:id
 exports.deleteCoupon = async (req, res) => {
     try {
-        const id = req.params.id;
-        await Coupon.findByIdAndDelete(id);
+        const id = String(req.params.id || "").trim();
+        if (!mongoose.Types.ObjectId.isValid(id) || !/^[0-9a-fA-F]{24}$/.test(id)) {
+            return res.status(400).json({ success: false, message: "Invalid coupon ID format." });
+        }
+
+        const deleted = await Coupon.findByIdAndDelete(id);
+        if (!deleted) {
+            return res.status(404).json({ success: false, message: "Coupon not found." });
+        }
+
         return res.json({
             success: true,
             message: "Coupon deleted successfully"

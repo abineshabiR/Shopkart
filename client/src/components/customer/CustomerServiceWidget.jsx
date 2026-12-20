@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { useLocation } from "react-router-dom";
 import {
     MessageCircle,
@@ -9,6 +9,10 @@ import {
     ShieldCheck,
     Headphones,
     Sparkles,
+    AlertCircle,
+    RotateCw,
+    Check,
+    Clock,
 } from "lucide-react";
 
 import {
@@ -16,15 +20,23 @@ import {
     getChatMessages,
     sendCustomerMessage,
     sendSystemOrAiMessage,
+    retrySupportMessage,
     subscribeToChat,
+    subscribeToRealtimeChat,
+    fetchChatHistory,
+    markChatAsRead,
     createAdminSupportAlert,
     getCurrentCustomer,
     getCustomerRecentOrders,
-    getShopKartAiReply,
+    fetchCustomerOrders,
+    requestShopKartAiReply,
     playChatChime,
-    startChatPolling,
-    stopChatPolling,
 } from "../../services/customerServiceChat";
+import {
+    getSocketStatus,
+    refreshSupportSocketAuth,
+    subscribeToSocketStatus,
+} from "../../services/socketClient";
 
 import "./CustomerServiceWidget.css";
 
@@ -32,97 +44,210 @@ function CustomerServiceWidget() {
     const location = useLocation();
 
     const [isOpen, setIsOpen] = useState(false);
+    const [customer, setCustomer] = useState(() => getCurrentCustomer());
     const [orders, setOrders] = useState(() => getCustomerRecentOrders());
     const [selectedOrderId, setSelectedOrderId] = useState("");
-    const customer = getCurrentCustomer();
     const currentChatKey = getChatKey({
         orderId: selectedOrderId,
         userEmail: customer.email,
     });
     const [messages, setMessages] = useState(() => getChatMessages(currentChatKey));
+    const [loadingHistory, setLoadingHistory] = useState(false);
+    const [loadingOlder, setLoadingOlder] = useState(false);
+    const [hasMoreMessages, setHasMoreMessages] = useState(false);
+    const [chatError, setChatError] = useState("");
     const [inputText, setInputText] = useState("");
+    const [isSending, setIsSending] = useState(false);
     const [isTyping, setIsTyping] = useState(false);
+    const [adminTyping, setAdminTyping] = useState(false);
     const [adminConnected, setAdminConnected] = useState(false);
     const [unreadCount, setUnreadCount] = useState(0);
+    const [connectionStatus, setConnectionStatus] = useState(() => getSocketStatus("customer"));
 
     const messagesEndRef = useRef(null);
     const inputRef = useRef(null);
+    const inFlightSendRef = useRef(false);
+    const isMountedRef = useRef(true);
+    const lastChimeIdRef = useRef("");
 
-    // Load recent orders
     useEffect(() => {
-        const timer = setTimeout(() => {
-            const recentOrders = getCustomerRecentOrders();
-            setOrders(recentOrders);
-        }, 0);
-        return () => clearTimeout(timer);
+        isMountedRef.current = true;
+        return () => {
+            isMountedRef.current = false;
+        };
     }, []);
 
-    // Load messages, subscribe to real-time chat updates and start active polling
-    useEffect(() => {
-        const timer = setTimeout(() => {
-            const initialMessages = getChatMessages(currentChatKey);
-            setMessages(initialMessages);
+    // Refresh customer identity & real orders on mount and auth changes (login / logout / account switch)
+    const syncCustomerContext = useCallback(async () => {
+        const nextCustomer = getCurrentCustomer();
+        if (isMountedRef.current) {
+            setCustomer(nextCustomer);
+            setSelectedOrderId("");
+        }
+        refreshSupportSocketAuth("customer");
+        const liveOrders = await fetchCustomerOrders();
+        if (isMountedRef.current) {
+            setOrders(liveOrders);
+        }
+    }, []);
 
-            // Check if admin has replied in this thread
-            const hasAdminReply = initialMessages.some(
-                (m) => m.sender === "support" || m.sender === "admin"
+    useEffect(() => {
+        syncCustomerContext();
+
+        const handleAuthChange = () => {
+            syncCustomerContext();
+        };
+
+        window.addEventListener("shopkartAuthChanged", handleAuthChange);
+        window.addEventListener("shopkartUserUpdated", handleAuthChange);
+        window.addEventListener("shopkart-orders-updated", handleAuthChange);
+
+        return () => {
+            window.removeEventListener("shopkartAuthChanged", handleAuthChange);
+            window.removeEventListener("shopkartUserUpdated", handleAuthChange);
+            window.removeEventListener("shopkart-orders-updated", handleAuthChange);
+        };
+    }, [syncCustomerContext]);
+
+    // Track real-time Socket.IO & browser online status (4 states: connected, connecting, reconnecting, disconnected)
+    useEffect(() => {
+        const unsubStatus = subscribeToSocketStatus(({ role, status }) => {
+            if (role === "customer" && isMountedRef.current) {
+                const nextStatus = typeof navigator !== "undefined" && !navigator.onLine ? "disconnected" : status;
+                setConnectionStatus(nextStatus);
+                if (nextStatus === "connected") {
+                    setChatError("");
+                }
+            }
+        }, "customer");
+        const handleOnline = () => {
+            if (isMountedRef.current) {
+                setConnectionStatus(getSocketStatus("customer"));
+                setChatError("");
+            }
+        };
+        const handleOffline = () => {
+            if (isMountedRef.current) {
+                setConnectionStatus("disconnected");
+            }
+        };
+        window.addEventListener("online", handleOnline);
+        window.addEventListener("offline", handleOffline);
+        return () => {
+            unsubStatus();
+            window.removeEventListener("online", handleOnline);
+            window.removeEventListener("offline", handleOffline);
+        };
+    }, []);
+
+    // Load history from MongoDB + subscribe to Socket.IO real-time updates
+    const loadInitialHistory = useCallback(async () => {
+        setChatError("");
+        const cached = getChatMessages(currentChatKey);
+        setMessages(cached);
+        setAdminConnected(cached.some((m) => m.sender === "support" || m.sender === "admin"));
+
+        if (cached.length === 0) {
+            setLoadingHistory(true);
+        }
+
+        const res = await fetchChatHistory(currentChatKey, { role: "customer", limit: 50 });
+        if (!isMountedRef.current) return;
+        setLoadingHistory(false);
+
+        if (res.ok) {
+            setMessages(res.messages);
+            setHasMoreMessages(res.hasMore);
+            setUnreadCount(isOpen ? 0 : res.unreadCountCustomer || 0);
+            const hasAdminReply = res.messages.some(
+                (m) => m.sender === "support" || m.sender === "admin" || m.connectAdmin === true
             );
-            setAdminConnected(hasAdminReply);
+            setAdminConnected(hasAdminReply || res.status === "Waiting for Admin" || res.status === "In Progress");
+            if (isOpen && res.unreadCountCustomer > 0) {
+                markChatAsRead({ chatKey: currentChatKey, role: "customer" });
+            }
+        } else if (res.status === 401) {
+            setChatError("Session expired. Please log in again for live support.");
+        } else if (res.error) {
+            setChatError(res.error);
+        }
+    }, [currentChatKey, isOpen]);
+
+    useEffect(() => {
+        const initTimer = setTimeout(() => {
+            loadInitialHistory();
         }, 0);
 
-        // Subscribe to live cross-tab/window updates
-        const unsubscribe = subscribeToChat(currentChatKey, (updatedMessages, newMsg) => {
-            setMessages(updatedMessages);
-
-            if (newMsg && (newMsg.sender === "support" || newMsg.sender === "admin")) {
-                setAdminConnected(true);
-                playChatChime("admin");
-
-                if (!isOpen) {
-                    setUnreadCount((prev) => prev + 1);
-                }
+        const unsubscribeLocal = subscribeToChat(currentChatKey, (updatedMessages) => {
+            if (isMountedRef.current) {
+                setMessages(updatedMessages);
             }
         });
 
-        // If widget is open, start polling backend every 2.5s for instant sync
-        let stopPolling = () => {};
-        if (isOpen) {
-            stopPolling = startChatPolling(currentChatKey, (syncedMessages, newMsg) => {
+        const unsubscribeRealtime = subscribeToRealtimeChat(currentChatKey, {
+            role: "customer",
+            onMessagesUpdated: (syncedMessages, newMsg) => {
+                if (!isMountedRef.current) return;
                 setMessages(syncedMessages);
+                setChatError("");
+
                 if (newMsg && (newMsg.sender === "support" || newMsg.sender === "admin")) {
                     setAdminConnected(true);
-                    playChatChime("admin");
+                    setAdminTyping(false);
+                    if (newMsg.id !== lastChimeIdRef.current) {
+                        lastChimeIdRef.current = newMsg.id;
+                        playChatChime("admin");
+                    }
+                    if (isOpen) {
+                        markChatAsRead({ chatKey: currentChatKey, role: "customer" });
+                    } else {
+                        setUnreadCount((prev) => prev + 1);
+                    }
                 }
-            }, 2500);
-        } else {
-            stopChatPolling(currentChatKey);
-        }
+            },
+            onTicketUpdated: (ticket) => {
+                if (!isMountedRef.current || !ticket) return;
+                if (ticket.status === "Waiting for Admin" || ticket.status === "In Progress") {
+                    setAdminConnected(true);
+                }
+            },
+            onTyping: ({ senderRole, isTyping: typing }) => {
+                if (senderRole === "admin" && isMountedRef.current) {
+                    setAdminTyping(Boolean(typing));
+                }
+            },
+            onJoinError: (errMsg) => {
+                if (isMountedRef.current && errMsg) {
+                    setChatError(errMsg);
+                }
+            },
+        });
 
         return () => {
-            clearTimeout(timer);
-            unsubscribe();
-            stopPolling();
-            stopChatPolling(currentChatKey);
+            clearTimeout(initTimer);
+            unsubscribeLocal();
+            unsubscribeRealtime();
         };
-    }, [currentChatKey, isOpen]);
+    }, [currentChatKey, isOpen, loadInitialHistory]);
 
     // Scroll to bottom when messages change
     useEffect(() => {
-        if (isOpen && messagesEndRef.current) {
+        if (isOpen && !loadingOlder && messagesEndRef.current) {
             messagesEndRef.current.scrollIntoView({ behavior: "smooth" });
         }
-    }, [messages, isOpen, isTyping]);
+    }, [messages.length, isOpen, isTyping, adminTyping, loadingOlder]);
 
-    // Focus input on open
+    // Focus input and clear unread badge on open
     useEffect(() => {
         if (isOpen) {
             const timer = setTimeout(() => {
                 setUnreadCount(0);
+                markChatAsRead({ chatKey: currentChatKey, role: "customer" });
                 inputRef.current?.focus();
-            }, 100);
+            }, 80);
             return () => clearTimeout(timer);
         }
-    }, [isOpen]);
+    }, [isOpen, currentChatKey]);
 
     // Handle Escape key to close chat window
     useEffect(() => {
@@ -135,11 +260,32 @@ function CustomerServiceWidget() {
         return () => window.removeEventListener("keydown", handleKeyDown);
     }, [isOpen]);
 
-    const handleSendMessage = (textToSend = null) => {
-        const text = (textToSend !== null ? textToSend : inputText).trim();
-        if (!text) return;
+    const handleLoadOlder = async () => {
+        if (loadingOlder || !hasMoreMessages || messages.length === 0) return;
+        setLoadingOlder(true);
+        const oldestTime = messages[0]?.createdAt;
+        const res = await fetchChatHistory(currentChatKey, {
+            role: "customer",
+            limit: 40,
+            before: oldestTime,
+        });
+        if (isMountedRef.current) {
+            setLoadingOlder(false);
+            if (res.ok) {
+                setMessages(res.messages);
+                setHasMoreMessages(res.hasMore);
+            }
+        }
+    };
 
-        setInputText("");
+    const handleSendMessage = async (textToSend = null) => {
+        const text = (textToSend !== null ? textToSend : inputText).trim();
+        if (!text || inFlightSendRef.current) return;
+
+        inFlightSendRef.current = true;
+        setIsSending(true);
+        setChatError("");
+        if (textToSend === null) setInputText("");
 
         const newCustomerMsg = sendCustomerMessage({
             chatKey: currentChatKey,
@@ -150,70 +296,97 @@ function CustomerServiceWidget() {
             needAdmin: false,
         });
 
-        if (newCustomerMsg) {
+        if (newCustomerMsg && isMountedRef.current) {
             setMessages((prev) => {
                 if (prev.some((m) => m.id === newCustomerMsg.id)) return prev;
                 return [...prev, newCustomerMsg];
             });
         }
 
-        // Selected order object
-        const orderObj = orders.find((o) => String(o.orderId || o.id) === String(selectedOrderId));
+        let messageDelivered = true;
+        if (newCustomerMsg?.deliveryPromise) {
+            const deliveryRes = await newCustomerMsg.deliveryPromise;
+            messageDelivered = Boolean(deliveryRes?.ok);
+            if (!deliveryRes?.ok && isMountedRef.current) {
+                setChatError(deliveryRes?.error || "Message failed to send. You can retry below.");
+            }
+            if (isMountedRef.current) {
+                setMessages(getChatMessages(currentChatKey));
+            }
+        }
 
-        // If admin has not joined or user is asking for assistance, evaluate AI response
-        const aiEvaluation = getShopKartAiReply(text, {
-            order: orderObj,
-            orderId: selectedOrderId,
-        });
+        inFlightSendRef.current = false;
+        if (isMountedRef.current) {
+            setIsSending(false);
+        }
 
-        if (aiEvaluation.connectAdmin) {
-            // Customer requested or inquiry needs admin
-            setIsTyping(true);
-            window.setTimeout(() => {
+        // Only trigger AI Assistant when backend delivery succeeded (so AI never masks offline delivery errors)
+        const asksForAdmin = /\b(admin|human|agent|person|representative|executive|manager)\b/i.test(text);
+        if (messageDelivered && (!adminConnected || asksForAdmin)) {
+            const orderObj = orders.find((o) => String(o.orderId || o.id) === String(selectedOrderId));
+            if (isMountedRef.current) setIsTyping(true);
+            const aiResult = await requestShopKartAiReply({
+                chatKey: currentChatKey,
+                message: text,
+                orderId: selectedOrderId,
+                order: orderObj,
+                requestMsgId: newCustomerMsg?.id || "",
+            });
+            if (isMountedRef.current) {
                 setIsTyping(false);
-                const aiMsg = sendSystemOrAiMessage({
-                    chatKey: currentChatKey,
-                    message: aiEvaluation.message,
-                    sender: "ai",
-                    extra: { connectAdmin: true },
-                });
-                if (aiMsg) {
-                    setMessages((prev) => [...prev, aiMsg]);
+                if (aiResult?.chatMessage) {
+                    setMessages(getChatMessages(currentChatKey));
                 }
-            }, 600);
-        } else if (!adminConnected) {
-            // Provide instant AI answer
-            setIsTyping(true);
-            window.setTimeout(() => {
-                setIsTyping(false);
-                const aiMsg = sendSystemOrAiMessage({
-                    chatKey: currentChatKey,
-                    message: aiEvaluation.message,
-                    sender: "ai",
-                });
-                if (aiMsg) {
-                    setMessages((prev) => [...prev, aiMsg]);
-                }
-            }, 700);
+            }
         }
     };
 
-    const handleConnectAdmin = () => {
-        setAdminConnected(true);
+    const handleRetryMessage = async (msg) => {
+        setChatError("");
+        const res = await retrySupportMessage({
+            chatKey: currentChatKey,
+            messageObj: msg,
+            role: "customer",
+        });
+        if (isMountedRef.current) {
+            setMessages(getChatMessages(currentChatKey));
+            if (!res.ok) {
+                setChatError(res.error || "Retry failed. Please check your connection.");
+            }
+        }
+    };
 
-        // Send system notice
-        const systemMsg = sendSystemOrAiMessage({
+    const handleConnectAdmin = async () => {
+        setChatError("");
+        const sysMsg = sendSystemOrAiMessage({
             chatKey: currentChatKey,
             message:
                 "Connecting you with a ShopKart Admin. A customer support representative has been alerted and will join shortly.",
             sender: "system",
+            role: "customer",
+            persist: true,
+            extra: { connectAdmin: true },
         });
 
-        if (systemMsg) {
-            setMessages((prev) => [...prev, systemMsg]);
+        if (sysMsg) {
+            setMessages((prev) => {
+                if (prev.some((m) => m.id === sysMsg.id)) return prev;
+                return [...prev, sysMsg];
+            });
         }
 
-        // Alert Admin Support queue
+        if (sysMsg?.deliveryPromise) {
+            const res = await sysMsg.deliveryPromise;
+            if (!res?.ok && isMountedRef.current) {
+                setChatError(res?.error || "Unable to reach Admin Support right now. Please retry once connected.");
+                return;
+            }
+        }
+
+        if (isMountedRef.current) {
+            setAdminConnected(true);
+        }
+
         createAdminSupportAlert({
             chatKey: currentChatKey,
             orderId: selectedOrderId,
@@ -266,11 +439,27 @@ function CustomerServiceWidget() {
                             <div className="customer-service-header-titles">
                                 <h3>Customer Support</h3>
                                 <div className="customer-service-status">
-                                    <span className="status-dot-active" />
+                                    <span
+                                        className="status-dot-active"
+                                        style={{
+                                            background:
+                                                connectionStatus === "connected"
+                                                    ? "#22c55e"
+                                                    : connectionStatus === "disconnected"
+                                                        ? "#ef4444"
+                                                        : "#f59e0b",
+                                        }}
+                                    />
                                     <span>
-                                        {adminConnected
-                                            ? "ShopKart Admin Connected"
-                                            : "AI & Live Support Online"}
+                                        {connectionStatus === "connected"
+                                            ? adminConnected
+                                                ? "Connected · Admin Live"
+                                                : "Connected"
+                                            : connectionStatus === "disconnected"
+                                                ? "Disconnected"
+                                                : connectionStatus === "connecting"
+                                                    ? "Connecting..."
+                                                    : "Reconnecting..."}
                                     </span>
                                 </div>
                             </div>
@@ -336,15 +525,63 @@ function CustomerServiceWidget() {
                                 Connect to Admin
                             </button>
                         ) : (
-                            <span style={{ fontSize: "11px", color: "#15803d" }}>
-                                ● Active
+                            <span
+                                style={{
+                                    fontSize: "11px",
+                                    fontWeight: 600,
+                                    color:
+                                        connectionStatus === "connected"
+                                            ? "#15803d"
+                                            : connectionStatus === "disconnected"
+                                                ? "#dc2626"
+                                                : "#d97706",
+                                }}
+                            >
+                                {connectionStatus === "connected"
+                                    ? "● Active"
+                                    : connectionStatus === "disconnected"
+                                        ? "● Disconnected"
+                                        : connectionStatus === "connecting"
+                                            ? "● Connecting..."
+                                            : "● Reconnecting..."}
                             </span>
                         )}
                     </div>
 
+                    {/* Error Banner */}
+                    {chatError && (
+                        <div className="chat-widget-error-banner">
+                            <AlertCircle size={14} />
+                            <span>{chatError}</span>
+                            <button
+                                type="button"
+                                className="chat-error-retry-btn"
+                                onClick={loadInitialHistory}
+                            >
+                                Refresh
+                            </button>
+                        </div>
+                    )}
+
                     {/* Chat Messages */}
                     <div className="customer-service-messages">
-                        {messages.length === 0 ? (
+                        {hasMoreMessages && (
+                            <button
+                                type="button"
+                                className="chat-load-older-btn"
+                                onClick={handleLoadOlder}
+                                disabled={loadingOlder}
+                            >
+                                {loadingOlder ? "Loading older messages..." : "Load older messages"}
+                            </button>
+                        )}
+
+                        {loadingHistory && messages.length === 0 ? (
+                            <div className="customer-service-empty-state">
+                                <div className="chat-loading-spinner" />
+                                <p>Loading conversation...</p>
+                            </div>
+                        ) : messages.length === 0 ? (
                             <div className="customer-service-empty-state">
                                 <div className="empty-state-icon">
                                     <Sparkles size={36} color="#3b82f6" />
@@ -361,10 +598,11 @@ function CustomerServiceWidget() {
                                 const isAdmin =
                                     item.sender === "support" || item.sender === "admin";
                                 const isSystem = item.sender === "system";
+                                const deliveryStatus = item.deliveryStatus || "sent";
 
                                 return (
                                     <div
-                                        key={item.id}
+                                        key={item.id || item._id}
                                         className={`chat-bubble-row ${
                                             isCustomer
                                                 ? "customer"
@@ -383,7 +621,7 @@ function CustomerServiceWidget() {
                                                     <>
                                                         <ShieldCheck size={12} color="#2563eb" />
                                                         <span className="admin-badge-pill">
-                                                            {item.adminName || "ShopKart Admin"}
+                                                            {item.senderName || item.adminName || "ShopKart Admin"}
                                                         </span>
                                                     </>
                                                 ) : (
@@ -395,7 +633,7 @@ function CustomerServiceWidget() {
                                             </div>
                                         )}
 
-                                        <div className="chat-bubble-content">
+                                        <div className={`chat-bubble-content ${deliveryStatus === "failed" ? "msg-failed" : ""}`}>
                                             {item.message}
 
                                             {item.connectAdmin && !adminConnected && (
@@ -411,23 +649,47 @@ function CustomerServiceWidget() {
                                             )}
                                         </div>
 
-                                        {!isSystem && item.createdAt && (
-                                            <span className="chat-bubble-time">
-                                                {new Date(item.createdAt).toLocaleTimeString(
-                                                    "en-IN",
-                                                    {
-                                                        hour: "2-digit",
-                                                        minute: "2-digit",
-                                                    }
+                                        {!isSystem && (
+                                            <div className="chat-bubble-meta-row">
+                                                {item.createdAt && (
+                                                    <span className="chat-bubble-time">
+                                                        {new Date(item.createdAt).toLocaleTimeString(
+                                                            "en-IN",
+                                                            {
+                                                                hour: "2-digit",
+                                                                minute: "2-digit",
+                                                            }
+                                                        )}
+                                                    </span>
                                                 )}
-                                            </span>
+                                                {isCustomer && deliveryStatus === "sending" && (
+                                                    <span className="chat-delivery-state sending">
+                                                        <Clock size={10} /> Sending
+                                                    </span>
+                                                )}
+                                                {isCustomer && deliveryStatus === "sent" && (
+                                                    <span className="chat-delivery-state sent">
+                                                        <Check size={10} /> Delivered
+                                                    </span>
+                                                )}
+                                                {isCustomer && deliveryStatus === "failed" && (
+                                                    <button
+                                                        type="button"
+                                                        className="chat-delivery-retry-btn"
+                                                        onClick={() => handleRetryMessage(item)}
+                                                        title={item.errorMessage || "Retry sending"}
+                                                    >
+                                                        <RotateCw size={10} /> Failed · Retry
+                                                    </button>
+                                                )}
+                                            </div>
                                         )}
                                     </div>
                                 );
                             })
                         )}
 
-                        {isTyping && (
+                        {(isTyping || adminTyping) && (
                             <div className="chat-typing-indicator">
                                 <span className="chat-typing-dot" />
                                 <span className="chat-typing-dot" />
@@ -443,6 +705,7 @@ function CustomerServiceWidget() {
                         <button
                             type="button"
                             className="quick-prompt-btn"
+                            disabled={isSending}
                             onClick={() => handleSendMessage("Where is my order?")}
                         >
                             📦 Track Order
@@ -450,6 +713,7 @@ function CustomerServiceWidget() {
                         <button
                             type="button"
                             className="quick-prompt-btn"
+                            disabled={isSending}
                             onClick={() => handleSendMessage("When will my order arrive?")}
                         >
                             🚚 Delivery Date
@@ -457,6 +721,7 @@ function CustomerServiceWidget() {
                         <button
                             type="button"
                             className="quick-prompt-btn"
+                            disabled={isSending}
                             onClick={() => handleSendMessage("How do I return an item?")}
                         >
                             🔄 Return & Refund
@@ -491,7 +756,7 @@ function CustomerServiceWidget() {
                         <button
                             type="submit"
                             className="customer-service-send-btn"
-                            disabled={!inputText.trim()}
+                            disabled={!inputText.trim() || isSending}
                             aria-label="Send message"
                         >
                             <Send size={18} />

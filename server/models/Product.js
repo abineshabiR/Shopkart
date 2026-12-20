@@ -257,6 +257,9 @@ productSchema.pre(
     "findOneAndUpdate",
     async function () {
         try {
+            if (this.getOptions()?._skipProductNotificationHook) {
+                return;
+            }
             this._shopkartPreviousProduct =
                 await this.model
                     .findOne(this.getQuery())
@@ -278,7 +281,7 @@ productSchema.post(
     "findOneAndUpdate",
     async function (updatedProduct) {
         try {
-            if (!updatedProduct) {
+            if (!updatedProduct || this.getOptions()?._skipProductNotificationHook) {
                 return;
             }
 

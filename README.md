@@ -1,50 +1,47 @@
 # ShopKart — Full-Stack MERN E-Commerce Platform
 
-ShopKart is a full-stack e-commerce web application built with the MERN stack (**MongoDB**, **Express**, **React**, **Node.js**). It includes a complete customer storefront, isolated Cart and Buy Now checkout flows, real-time wishlist price/stock alerts (in-app and via WhatsApp), PDF tax invoice generation, order tracking, customer support ticketing/chat, and a dedicated Admin Management Portal.
+ShopKart is a full-stack e-commerce web application built with the MERN stack (**MongoDB**, **Express**, **React**, **Node.js**) and **Socket.IO**. It includes a responsive customer storefront (Desktop & Mobile LAN), account-isolated Cart, Wishlist, and Order History, separated Cart & Direct Buy Now checkout, backend-verified UPI/Card/COD payment flows, real-time Customer & Admin Notifications, live Customer Support Chat + AI ShopKart Assistant, PDF Tax Invoice generation, and WhatsApp integration.
 
 ---
 
 ## Key Features
 
 ### Customer Storefront
-- **Authentication & Security:** JWT-based customer registration, login, security-question & WhatsApp OTP verification, and password reset flows.
-- **Product Discovery:** Category browsing, keyword search, multi-attribute filtering, product variant selection (color, storage, options), and protection plans.
-- **Account-Isolated Cart & Wishlist:** Persistent per-user cart and wishlist synchronized with MongoDB and isolated per account.
-- **Wishlist Price & Stock Alerts:** Automatic customer notifications (both in-app inbox/bell badge and WhatsApp messages) when wishlisted products undergo price drops, price increases, out-of-stock transitions, or restocks.
-- **Checkout & Payments:** Separated **Cart Checkout** and **Direct Buy Now** flows (preserving existing cart items during Buy Now), multiple delivery options, coupon validation, reward coins redemption, and COD / UPI / Card payment flows.
-- **Orders, Tracking & Invoices:** Order history, live shipment status tracking, order cancellation and return requests, and downloadable PDF tax invoices (`PDFKit`).
-- **Customer Support:** Integrated customer support ticket creation and live chat widget.
+- **Authentication & Isolation:** JWT-based customer registration, login, WhatsApp OTP / security-question password reset, and per-account isolation across carts, wishlists, addresses, orders, support threads, and notifications.
+- **Product Catalogue & Filtering:** Category browsing, live autocomplete search, attribute filtering, variant selection (color, storage, pricing, stock), and mobile-responsive product views.
+- **Wishlist Price & Stock Alerts:** Automatic customer alerts (in-app inbox, header badge, and WhatsApp) for price drops, price increases, out-of-stock transitions, and restocks.
+- **Checkout & Verified Online Payments:** Isolated **Cart Checkout** and **Direct Buy Now** flows, coupon validation, reward coins redemption, multiple delivery speeds, and backend-verified **UPI (VPA & Intent QR)**, **Credit/Debit Card**, and **Cash on Delivery** (`/api/payments`).
+- **Real-Time Orders & Tracking:** Persistent MongoDB order history, live shipment status tracking synced over Socket.IO (`orders:created`, `orders:updated`), cancellations, returns/replacements, and PDF tax invoices (`PDFKit`).
+- **Real-Time Notifications & Deep Linking:** Clickable customer notification cards & header badge synced in real time via Socket.IO (`notification:created`, `notification:updated`), navigating directly to the corresponding order, product, support thread, or reward section.
+- **Customer Support Chat & AI Assistant:** Live Socket.IO conversation room with ShopKart Admin, persistent MongoDB message history, delivery/retry states, offline queueing, and independent AI ShopKart Assistant replies.
 
-### Admin Panel
-- **Dashboard & Analytics:** Overview of store activity, orders, revenue, and reports.
-- **Product & Inventory Management:** Create/update products, variants, pricing, and stock quantities with automated wishlist alert triggers.
-- **Order & Shipment Management:** Manage order statuses, tracking IDs, returns, and automated WhatsApp order/shipment updates.
-- **Coupons, Reviews, Customers & Support:** Manage discount coupons, customer accounts, product reviews, notifications, and support tickets.
+### Admin Portal
+- **Dashboard & Analytics:** Real-time order metrics, revenue summaries, category/inventory controls, coupons, reviews, and customer management.
+- **Orders, Shipments & Payments Ledger:** Manage all orders, update shipment statuses with automatic WhatsApp updates, and audit Paid/Pending/Failed/Cancelled/Refunded payments (`/api/payments`).
+- **Admin Support Hub & Notification Inbox:** Instant real-time ticket escalation queues, clickable notification routing to exact Orders / Support Threads / Payments / Inventory, and persistent unread counters.
 
 ### WhatsApp Integration
-- Powered by `whatsapp-web.js` with `LocalAuth` session persistence for:
-  - Registration and password-reset OTPs
-  - Order confirmation and PDF invoice delivery
-  - Shipment status updates
-  - Wishlist price-drop, price-update, out-of-stock, and back-in-stock alerts
+- Powered by `whatsapp-web.js` (`LocalAuth` session persistence excluded from Git):
+  - Registration & password-reset OTP messages
+  - Order confirmation & automated PDF tax invoice attachment delivery
+  - Shipment status alerts and wishlist price/stock notifications
 
 ---
 
 ## Technologies Used
 
 ### Frontend (`client/`)
-- **React 19** (`react`, `react-dom`)
-- **Vite 8** (`vite`, `@vitejs/plugin-react`)
+- **React 19** (`react`, `react-dom`) & **Vite 8**
 - **React Router DOM 7** (`react-router-dom`)
-- **Lucide React** (`lucide-react`)
-- **ESLint**
+- **Socket.IO Client 4** (`socket.io-client`)
+- **Lucide React** (`lucide-react`) & ESLint
 
 ### Backend (`server/`)
 - **Node.js** & **Express 5** (`express`, `cors`, `dotenv`)
 - **MongoDB** & **Mongoose 9** (`mongoose`)
-- **Authentication:** `jsonwebtoken`, `bcryptjs`
-- **PDF Generation:** `pdfkit`
-- **WhatsApp Messaging:** `whatsapp-web.js`, `qrcode-terminal`
+- **Socket.IO 4** (`socket.io`)
+- **Authentication & Crypto:** `jsonwebtoken`, `bcryptjs`, Node `crypto` (HMAC-SHA256 payment/webhook verification)
+- **PDF & Messaging:** `pdfkit`, `whatsapp-web.js`, `qrcode-terminal`
 
 ---
 
@@ -52,53 +49,52 @@ ShopKart is a full-stack e-commerce web application built with the MERN stack (*
 
 ```text
 shopkart/
-├── client/                 # React + Vite frontend
-│   ├── public/             # Static public assets & routing config
+├── client/                         # React + Vite frontend
+│   ├── public/                     # Static icons & SPA routing (_redirects)
 │   ├── src/
-│   │   ├── api/            # Frontend API helpers
-│   │   ├── components/     # Shared, customer, and admin UI components
-│   │   ├── config/         # API base URL configuration
-│   │   ├── pages/          # Customer & admin pages
-│   │   └── utils/          # Storage isolation, variants, invoices, theme helpers
-│   ├── .env.example        # Frontend environment template
-│   └── package.json
-├── server/                 # Node.js + Express + MongoDB backend
-│   ├── config/             # MongoDB connection setup
-│   ├── controllers/        # Route controllers (auth, products, orders, notifications, support, etc.)
-│   ├── invoices/           # Runtime directory for generated PDF invoices (gitignored)
-│   ├── middleware/         # JWT auth & admin role middleware
-│   ├── models/             # Mongoose schemas & models
-│   ├── routes/             # Express API route definitions
-│   ├── services/           # WhatsApp, PDF invoice, and product notification services
-│   ├── .env.example        # Backend environment template
-│   ├── server.js           # Express application entry point
-│   └── package.json
-├── documentation/          # Architecture DFDs and UI screenshots
-├── .gitignore
-├── start_mongo.bat         # Windows helper script to start local MongoDB service
+│   │   ├── api/                    # Product & catalogue API helpers
+│   │   ├── assets/                 # Storefront static media assets
+│   │   ├── components/             # Admin layout & customer UI/support widgets
+│   │   ├── config/                 # Dynamic Desktop + Mobile LAN API base URL config
+│   │   ├── data/                   # Static location/catalog helper data
+│   │   ├── pages/                  # Customer & Admin pages (Home, Orders, Payment, Notifications, Support, Admin*)
+│   │   ├── services/               # Socket.IO client (socketClient.js) & chat services
+│   │   └── utils/                  # Account-isolated storage, invoice downloader, notifications, theme
+│   ├── .env.example                # Frontend environment template
+│   ├── vite.config.js              # Vite config (0.0.0.0:5173 LAN binding)
+│   ├── package.json
+│   └── package-lock.json
+├── server/                         # Node.js + Express + MongoDB backend
+│   ├── config/                     # MongoDB connection (db.js)
+│   ├── controllers/                # Auth, products, orders, payments, coupons, addresses, notifications, support
+│   ├── data/                       # Catalog helper scripts
+│   ├── invoices/                   # Runtime PDF tax invoices directory (PDFs gitignored)
+│   ├── middleware/                 # JWT verifyToken & requireAdmin role guards
+│   ├── models/                     # Mongoose schemas (User, Product, Order, Payment, Coupon, Notification, SupportTicket, etc.)
+│   ├── routes/                     # Express routes including /api/payments & /api/support
+│   ├── services/                   # WhatsApp, PDF invoice, product alerts, Socket.IO & AI support services
+│   ├── .env.example                # Backend environment template
+│   ├── server.js                   # Express + Socket.IO server entry point (0.0.0.0:5000)
+│   ├── package.json
+│   └── package-lock.json
+├── documentation/                  # Architecture DFDs and screenshots
+├── .gitignore                      # Root excludes (.env, node_modules, .wwebjs_auth, dist, backups, PDFs)
+├── start_mongo.bat                 # Windows MongoDB service helper
 └── README.md
 ```
 
 ---
 
-## Prerequisites
-
-- **Node.js** (v18+ recommended) and **npm**
-- **MongoDB** (local MongoDB Community Server or MongoDB Atlas cluster)
-- **Git**
-
----
-
 ## Database Configuration
 
-ShopKart uses MongoDB via Mongoose (`server/config/db.js`), reading the connection URI from `MONGO_URI` in `server/.env`.
+ShopKart connects to MongoDB via `MONGO_URI` in `server/.env` (`server/config/db.js`).
+
+> **Existing Database Note:** If you already have an existing populated `shopkart` MongoDB database (e.g., containing your products, customer accounts, orders, and notifications), point `MONGO_URI` to that database (`mongodb://localhost:27017/shopkart`). **Do not drop collections or run seed scripts** against an existing live database.
 
 - **Local MongoDB:**
   ```env
   MONGO_URI=mongodb://localhost:27017/shopkart
   ```
-  On Windows, if MongoDB is installed as a Windows service, you can start it with `start_mongo.bat` or `net start MongoDB`.
-
 - **MongoDB Atlas (Cloud):**
   ```env
   MONGO_URI=mongodb+srv://<username>:<password>@<cluster>.mongodb.net/shopkart?retryWrites=true&w=majority
@@ -106,74 +102,78 @@ ShopKart uses MongoDB via Mongoose (`server/config/db.js`), reading the connecti
 
 ---
 
-## Setup & Installation
+## Windows Installation & Setup Instructions
+
+### Prerequisites
+- **Node.js** (v18+ or v20+/v22 LTS) and **npm**
+- **MongoDB** running locally (or a MongoDB Atlas connection string)
+- **Git**
 
 ### 1. Clone the Repository
 
-```bash
+```powershell
 git clone https://github.com/abineshabiR/Shopkart.git
 cd Shopkart
 ```
 
 ### 2. Backend Setup (`server/`)
 
-1. Navigate to the backend directory and install dependencies:
-   ```bash
-   cd server
-   npm install
-   ```
-2. Create a `.env` file from the template:
-   ```bash
-   cp .env.example .env
-   ```
-   *(On Windows PowerShell: `Copy-Item .env.example .env`)*
-3. Configure `server/.env` with your environment values:
-   ```env
-   MONGO_URI=mongodb://localhost:27017/shopkart
-   PORT=5000
-   JWT_SECRET=replace_with_a_secure_random_secret
-   CLIENT_URL=http://localhost:5173
-   ```
+```powershell
+cd server
+npm install
+Copy-Item .env.example .env
+```
+
+Edit `server/.env` with your local values (never commit `server/.env` to Git):
+
+```env
+MONGO_URI=mongodb://localhost:27017/shopkart
+PORT=5000
+JWT_SECRET=your_random_local_jwt_secret
+PAYMENT_WEBHOOK_SECRET=your_random_local_payment_secret
+CLIENT_URL=http://localhost:5173
+```
 
 ### 3. Frontend Setup (`client/`)
 
-1. Open a new terminal, navigate to the frontend directory, and install dependencies:
-   ```bash
-   cd client
-   npm install
-   ```
-2. *(Optional for production/custom backend URLs)* Create `client/.env` from `.env.example`:
-   ```bash
-   cp .env.example .env
-   ```
-   Set `VITE_API_URL` if your backend is hosted separately (in local development, `client/src/config/api.js` automatically targets port `5000` on the current hostname):
-   ```env
-   VITE_API_URL=http://localhost:5000
-   ```
+Open a second PowerShell terminal in the project root:
+
+```powershell
+cd client
+npm install
+```
+
+- For **local Desktop & Mobile LAN usage**, you do **not** need a `client/.env` file (`client/src/config/api.js` automatically resolves port `5000` on whichever hostname opens the site).
+- For **separate production hosting** (e.g., Vercel frontend + Render backend), copy `client/.env.example` to `client/.env` and set `VITE_API_URL`.
 
 ---
 
-## Running the Application
+## Running ShopKart on Windows
 
-1. **Start MongoDB** (ensure your local MongoDB service is running or your Atlas URI is configured in `server/.env`).
-2. **Start the Backend Server:**
-   ```bash
-   cd server
-   npm run dev
+1. **Start MongoDB** (if using a local Windows MongoDB service):
+   ```powershell
+   .\start_mongo.bat
    ```
-   *(Or `npm start` for production mode.)*
-   The API server starts on `http://localhost:5000` (health check available at `GET /health`).
-   - On first startup, `whatsapp-web.js` displays a QR code in the backend terminal if no saved `.wwebjs_auth` session is present. Scan it with WhatsApp to enable WhatsApp OTP and order/wishlist notifications. The API server continues running normally even if WhatsApp is not connected.
-
-3. **Start the Frontend Development Server:**
-   ```bash
+2. **Start the Backend Server** (Terminal 1, from `server/`):
+   ```powershell
+   cd server
+   node server.js
+   ```
+   *(Or `npm run dev` with `nodemon`.)*
+   - Runs on `http://localhost:5000` and binds to `0.0.0.0:5000` for LAN access.
+   - Health check: `http://localhost:5000/health`
+   - WhatsApp QR authentication (if enabled and not yet paired) appears in this backend terminal; API routes remain available even before WhatsApp pairs.
+3. **Start the Frontend Dev Server** (Terminal 2, from `client/`):
+   ```powershell
    cd client
    npm run dev
    ```
-   The React application runs on `http://localhost:5173`.
-
-4. **Build Frontend for Production:**
-   ```bash
+   - Desktop URL: `http://localhost:5173`
+   - Mobile LAN URL (same Wi-Fi network): `http://<YOUR_COMPUTER_LAN_IP>:5173` (listed by Vite as `Network: http://...:5173/`)
+4. **Verify Production Build (`client/`):**
+   ```powershell
    cd client
    npm run build
    ```
+
+> **Sandbox Payment Gateway Note:** Out of the box (without external `RAZORPAY_KEY_ID`/`RAZORPAY_KEY_SECRET` or `STRIPE_SECRET_KEY` credentials in `server/.env`), ShopKart executes online Card & UPI payments via its backend-verified Sandbox Gateway (`POST /api/payments/initiate` and `POST /api/payments/verify`) with HMAC-SHA256 verification and zero real-money charges.

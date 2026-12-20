@@ -86,66 +86,65 @@ export function normalizeSearch(value) {
 }
 
 const API_SERVER = API_BASE_URL;
-let lastOrdersSyncTime = 0;
-let isSyncingOrders = false;
+const ADMIN_ORDERS_STORAGE_KEY = "shopkartAdminOrders";
+let inFlightOrdersSyncPromise = null;
 
 export function getAdminAuthHeader() {
-    const token = localStorage.getItem("shopkartAdminToken") || localStorage.getItem("shopkartToken") || "";
+    const token = localStorage.getItem("shopkartAdminToken") || "";
     return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
 export async function syncOrdersWithServer() {
-    if (isSyncingOrders) return;
-    isSyncingOrders = true;
-    try {
-        const response = await fetch(`${API_SERVER}/api/orders`, {
-            headers: {
-                ...getAdminAuthHeader()
-            }
-        });
-        if (!response.ok) return;
-        const data = await response.json();
-        const serverOrders = Array.isArray(data.orders) ? data.orders : [];
+    if (inFlightOrdersSyncPromise) return inFlightOrdersSyncPromise;
 
-        let localOrders = [];
-        try {
-            localOrders = JSON.parse(localStorage.getItem("shopkartOrders") || "[]");
-            if (!Array.isArray(localOrders)) localOrders = [];
-        } catch {
-            localOrders = [];
+    inFlightOrdersSyncPromise = (async () => {
+        const authHeaders = getAdminAuthHeader();
+        if (!authHeaders.Authorization) {
+            return {
+                ok: false,
+                status: 401,
+                error: "Admin session missing or expired. Please log in to Admin Portal.",
+                orders: readOrders(),
+            };
         }
 
-        const map = new Map();
-        // Server orders take initial priority
-        serverOrders.forEach((o) => {
-            const id = getOrderId(o);
-            if (id) map.set(id, o);
-        });
-
-        // Any local order not yet on server or newer is preserved
-        localOrders.forEach((o) => {
-            const id = getOrderId(o);
-            if (!id) return;
-            if (!map.has(id)) {
-                map.set(id, o);
-                // Also asynchronously save to server
-                saveOrderToServer(o).catch(() => {});
-            } else {
-                // If local order has more recent tracking or status, merge cleanly
-                const serverOrd = map.get(id);
-                map.set(id, { ...serverOrd, ...o });
+        try {
+            const response = await fetch(`${API_SERVER}/api/orders`, {
+                headers: authHeaders,
+            });
+            let data = {};
+            try {
+                data = await response.json();
+            } catch {
+                data = {};
             }
-        });
 
-        const merged = Array.from(map.values());
-        localStorage.setItem("shopkartOrders", JSON.stringify(merged));
-        lastOrdersSyncTime = Date.now();
-        window.dispatchEvent(new Event("shopkart-orders-updated"));
-    } catch {
-        // Offline / server unreachable — continue with local cached orders
-    } finally {
-        isSyncingOrders = false;
-    }
+            if (!response.ok) {
+                return {
+                    ok: false,
+                    status: response.status,
+                    error: data.message || `Failed to load orders (HTTP ${response.status}).`,
+                    orders: readOrders(),
+                };
+            }
+
+            const serverOrders = Array.isArray(data.orders) ? data.orders : [];
+            localStorage.setItem(ADMIN_ORDERS_STORAGE_KEY, JSON.stringify(serverOrders));
+            window.dispatchEvent(new Event("shopkart-orders-updated"));
+            return { ok: true, status: 200, orders: serverOrders };
+        } catch (err) {
+            return {
+                ok: false,
+                status: 0,
+                error: err?.message || "Unable to connect to ShopKart server.",
+                orders: readOrders(),
+            };
+        } finally {
+            inFlightOrdersSyncPromise = null;
+        }
+    })();
+
+    return inFlightOrdersSyncPromise;
 }
 
 export async function fetchAdminCustomers() {
@@ -216,38 +215,21 @@ export async function updateOrderOnServer(orderId, updates) {
 }
 
 export function readOrders() {
-    // Throttled background sync (every 6 seconds)
-    if (Date.now() - lastOrdersSyncTime > 6000) {
-        syncOrdersWithServer().catch(() => {});
-    }
-
     try {
-        const orders = JSON.parse(localStorage.getItem("shopkartOrders") || "[]");
-        return Array.isArray(orders) ? orders : [];
+        const adminRaw = localStorage.getItem(ADMIN_ORDERS_STORAGE_KEY);
+        if (adminRaw !== null) {
+            const orders = JSON.parse(adminRaw);
+            return Array.isArray(orders) ? orders : [];
+        }
     } catch {
         return [];
     }
+    return [];
 }
 
 export function writeOrders(orders) {
-    localStorage.setItem("shopkartOrders", JSON.stringify(orders));
+    localStorage.setItem(ADMIN_ORDERS_STORAGE_KEY, JSON.stringify(Array.isArray(orders) ? orders : []));
     window.dispatchEvent(new Event("shopkart-orders-updated"));
-
-    // Async sync updated orders to server
-    if (Array.isArray(orders)) {
-        orders.forEach((ord) => {
-            const id = getOrderId(ord);
-            if (id) {
-                updateOrderOnServer(id, {
-                    orderStatus: ord.orderStatus || ord.status,
-                    trackingHistory: ord.trackingHistory,
-                    trackingLocation: ord.trackingLocation || ord.currentLocation,
-                    trackingId: ord.trackingId,
-                    paymentStatus: ord.paymentStatus,
-                }).catch(() => {});
-            }
-        });
-    }
 }
 
 export async function fetchAdminProducts() {
@@ -272,7 +254,10 @@ export async function updateProductOnServer(productId, updates) {
     try {
         const response = await fetch(`${API_SERVER}/api/products/${encodeURIComponent(productId)}`, {
             method: "PUT",
-            headers: { "Content-Type": "application/json" },
+            headers: {
+                "Content-Type": "application/json",
+                ...getAdminAuthHeader()
+            },
             body: JSON.stringify(updates),
         });
         if (!response.ok) {
@@ -303,7 +288,8 @@ export async function deleteProductOnServer(productId) {
     if (!productId) return false;
     try {
         const response = await fetch(`${API_SERVER}/api/products/${encodeURIComponent(productId)}`, {
-            method: "DELETE"
+            method: "DELETE",
+            headers: { ...getAdminAuthHeader() }
         });
         if (response.ok) {
             window.dispatchEvent(new Event("shopkart-products-updated"));

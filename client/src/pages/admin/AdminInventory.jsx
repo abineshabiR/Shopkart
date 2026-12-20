@@ -60,11 +60,21 @@ function AdminInventory() {
         ].sort((a, b) => a.localeCompare(b));
     }, [products]);
 
+    const getNumericStock = (p) => {
+        if (typeof p?.stock === "object" && p.stock !== null) {
+            return Number(p.stock.quantity ?? p.stock.count ?? p.stock.stock ?? 0) || 0;
+        }
+        return Number(p?.stock ?? 0) || 0;
+    };
+
     const stats = useMemo(() => {
-        const totalUnits = products.reduce((sum, p) => sum + (Number(p.stock) || 0), 0);
-        const low = products.filter((p) => Number(p.stock) > 0 && Number(p.stock) <= 5).length;
-        const out = products.filter((p) => Number(p.stock) <= 0).length;
-        const inStock = products.filter((p) => Number(p.stock) > 5).length;
+        const totalUnits = products.reduce((sum, p) => sum + getNumericStock(p), 0);
+        const low = products.filter((p) => {
+            const s = getNumericStock(p);
+            return s > 0 && s <= 5;
+        }).length;
+        const out = products.filter((p) => getNumericStock(p) <= 0).length;
+        const inStock = products.filter((p) => getNumericStock(p) > 5).length;
 
         return {
             totalUnits,
@@ -89,7 +99,7 @@ function AdminInventory() {
                 !selectedCategory ||
                 String(product.category || "").toLowerCase() === selectedCategory.toLowerCase();
 
-            const stock = Number(product.stock) || 0;
+            const stock = getNumericStock(product);
             const matchesFilter =
                 filter === "All" ||
                 (filter === "Low Stock" && stock > 0 && stock <= 5) ||
@@ -101,8 +111,8 @@ function AdminInventory() {
 
         // Sorting
         return filteredList.sort((a, b) => {
-            const stockA = Number(a.stock) || 0;
-            const stockB = Number(b.stock) || 0;
+            const stockA = getNumericStock(a);
+            const stockB = getNumericStock(b);
             const nameA = String(a.title || a.name || "");
             const nameB = String(b.title || b.name || "");
 

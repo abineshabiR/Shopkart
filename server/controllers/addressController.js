@@ -193,7 +193,7 @@ exports.updateAddress = async (req, res) => {
         const userId = String(req.user.id || req.user._id || "");
         const addressId = String(req.params.id || "").trim();
 
-        if (!mongoose.Types.ObjectId.isValid(addressId)) {
+        if (!mongoose.Types.ObjectId.isValid(addressId) || !/^[0-9a-fA-F]{24}$/.test(addressId)) {
             return res.status(400).json({
                 success: false,
                 message: "Invalid address ID.",
@@ -250,8 +250,10 @@ exports.updateAddress = async (req, res) => {
             };
             await Address.updateMany(query, { $set: { isDefault: false, isDefaultShipping: false } });
             existing.isDefault = true;
+            existing.isDefaultShipping = true;
         } else if (requestedDefault === false) {
             existing.isDefault = false;
+            existing.isDefaultShipping = false;
         }
 
         if (body.isDefaultBilling !== undefined) {
@@ -283,7 +285,7 @@ exports.deleteAddress = async (req, res) => {
         const userId = String(req.user.id || req.user._id || "");
         const addressId = String(req.params.id || "").trim();
 
-        if (!mongoose.Types.ObjectId.isValid(addressId)) {
+        if (!mongoose.Types.ObjectId.isValid(addressId) || !/^[0-9a-fA-F]{24}$/.test(addressId)) {
             return res.status(400).json({
                 success: false,
                 message: "Invalid address ID.",
@@ -346,7 +348,7 @@ exports.setDefaultAddress = async (req, res) => {
         const userId = String(req.user.id || req.user._id || "");
         const addressId = String(req.params.id || "").trim();
 
-        if (!mongoose.Types.ObjectId.isValid(addressId)) {
+        if (!mongoose.Types.ObjectId.isValid(addressId) || !/^[0-9a-fA-F]{24}$/.test(addressId)) {
             return res.status(400).json({
                 success: false,
                 message: "Invalid address ID.",

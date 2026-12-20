@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import API_BASE_URL from "../../config/api";
 import {
@@ -14,33 +14,32 @@ import {
     AlertCircle,
     ShoppingBag,
     Sparkles,
+    ArrowLeft,
+    RefreshCw,
+    RotateCw,
+    Check,
+    Clock,
 } from "lucide-react";
 
 import {
     getChatMessages,
     sendAdminMessage,
     sendSystemOrAiMessage,
-    subscribeToAllChats,
+    retrySupportMessage,
+    fetchBackendTickets,
+    fetchChatHistory,
+    markChatAsRead,
+    updateSupportTicketStatus,
+    subscribeToRealtimeChat,
+    subscribeToAdminSupportQueue,
     subscribeToChat,
     playChatChime,
-    startChatPolling,
-    stopChatPolling,
     startAdminQueuePolling,
 } from "../../services/customerServiceChat";
+import { getRoleAuthToken, getSocketStatus, subscribeToSocketStatus } from "../../services/socketClient";
 
 import "./AdminSupport.css";
 
-// Helper: Safely read and parse array from localStorage
-function readStorageArray(key) {
-    try {
-        const val = JSON.parse(localStorage.getItem(key) || "[]");
-        return Array.isArray(val) ? val : [];
-    } catch {
-        return [];
-    }
-}
-
-// Helper: Format timestamp
 function formatTimeAgo(dateString) {
     if (!dateString) return "Just now";
     const date = new Date(dateString);
@@ -63,19 +62,58 @@ function formatMessageTime(dateString) {
     return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
+function normalizeBackendTicket(bt) {
+    if (!bt) return null;
+    const chatKey = bt.chatKey || `shopkartSupportChats_${bt.ticketId}_${bt.orderId || "general"}`;
+    const isTicket = String(bt.ticketId || "").startsWith("TICK-") || String(chatKey).startsWith("shopkartSupportChats_");
+    const lastText = bt.lastMessage || bt.description || "";
+    const updatedAt = bt.lastMessageAt || bt.updatedAt || bt.createdAt || new Date().toISOString();
+
+    return {
+        key: chatKey,
+        id: String(bt._id || bt.ticketId || chatKey),
+        ticketId: String(bt.ticketId || bt.id || "Chat"),
+        orderId: bt.orderId || "",
+        userId: bt.userId || null,
+        customerName: bt.customerName || "Customer",
+        customerEmail: bt.customerEmail || "",
+        customerPhone: bt.customerPhone || "",
+        subject: bt.subject || (bt.orderId ? `Order #${bt.orderId} Support` : "Customer Live Chat"),
+        status: bt.status || "Open",
+        source: isTicket ? "Support Ticket" : bt.orderId ? "Order Support" : "Live Chat",
+        lastMessage: lastText ? { text: lastText, timestamp: updatedAt } : null,
+        updatedAt,
+        unreadCountAdmin: Number(bt.unreadCountAdmin || 0),
+        unread: Number(bt.unreadCountAdmin || 0) > 0,
+        messageCount: Number(bt.messageCount || 0),
+    };
+}
+
 function AdminSupport() {
     const [searchParams] = useSearchParams();
     const urlChatKey = searchParams.get("chatKey");
     const urlTicketId = searchParams.get("ticketId");
+    const urlSearch = searchParams.get("search") || "";
 
     const [threads, setThreads] = useState([]);
+    const [loadingThreads, setLoadingThreads] = useState(true);
+    const [threadsError, setThreadsError] = useState("");
     const [selectedThreadKey, setSelectedThreadKey] = useState(urlChatKey || null);
+    const [mobileShowCanvas, setMobileShowCanvas] = useState(Boolean(urlChatKey || urlTicketId));
+
     const [activeMessages, setActiveMessages] = useState([]);
-    const [searchQuery, setSearchQuery] = useState("");
-    const [statusFilter, setStatusFilter] = useState("all"); // all, waiting, progress, resolved
+    const [loadingMessages, setLoadingMessages] = useState(false);
+    const [loadingOlder, setLoadingOlder] = useState(false);
+    const [hasMoreMessages, setHasMoreMessages] = useState(false);
+    const [messagesError, setMessagesError] = useState("");
+
+    const [searchQuery, setSearchQuery] = useState(urlSearch);
+    const [statusFilter, setStatusFilter] = useState("all");
     const [replyText, setReplyText] = useState("");
     const [isSendingReply, setIsSendingReply] = useState(false);
     const [replyError, setReplyError] = useState("");
+    const [socketStatus, setSocketStatus] = useState(() => getSocketStatus("admin"));
+
     const [whatsappModalOpen, setWhatsappModalOpen] = useState(false);
     const [whatsappMsgText, setWhatsappMsgText] = useState("");
     const [whatsappSending, setWhatsappSending] = useState(false);
@@ -83,464 +121,437 @@ function AdminSupport() {
 
     const messagesEndRef = useRef(null);
     const textareaRef = useRef(null);
+    const selectedThreadKeyRef = useRef(selectedThreadKey);
+    const isMountedRef = useRef(true);
+    const lastChimeMsgIdRef = useRef("");
 
-    // ========================================================
-    // LOAD AND UNIFY ALL CHAT THREADS & SUPPORT REQUESTS
-    // ========================================================
-    const loadAllThreads = () => {
-        const orders = readStorageArray("shopkartOrders");
-        const customers = readStorageArray("shopkartCustomers");
-        const supportRequests = readStorageArray("shopkartSupportRequests");
-
-        const threadsMap = new Map();
-
-        // 1. Process explicit support requests from customers
-        supportRequests.forEach((req, idx) => {
-            const chatKey = req.chatKey || (req.orderId ? `shopkartCustomerChats_${req.orderId}` : `shopkartCustomerChats_general_${(req.customerEmail || `req_${idx}`).replace(/[^a-z0-9]/g, "_")}`);
-            const messages = getChatMessages(chatKey);
-
-            // Find matching order if any
-            const matchedOrder = orders.find(
-                (o) => String(o.orderId || o.id || o._id) === String(req.orderId)
-            );
-
-            // Find matching customer
-            const matchedCustomer = customers.find(
-                (c) =>
-                    (req.customerEmail && String(c.email || "").toLowerCase() === req.customerEmail.toLowerCase()) ||
-                    (req.customerName && String(c.name || "").toLowerCase() === req.customerName.toLowerCase())
-            );
-
-            const lastMsg = messages.length > 0 ? messages[messages.length - 1] : null;
-
-            threadsMap.set(chatKey, {
-                key: chatKey,
-                id: req.id || `req-${idx}`,
-                ticketId: req.id || (req.subject ? req.subject.slice(0, 12) : `T-${idx + 1}`),
-                orderId: req.orderId || "",
-                customerName: req.customerName || matchedCustomer?.name || matchedOrder?.customerName || "Customer",
-                customerEmail: req.customerEmail || matchedCustomer?.email || matchedOrder?.customerEmail || "",
-                customerPhone: matchedCustomer?.phone || matchedOrder?.phone || matchedOrder?.customerPhone || "",
-                subject: req.subject || (req.orderId ? `Order #${req.orderId} Inquiry` : "Live Support Chat"),
-                status: req.status || "Waiting for Admin",
-                source: req.orderId ? "Order Support" : "Support Ticket",
-                messages,
-                lastMessage: lastMsg || { text: req.message || "Customer requested live support", timestamp: req.createdAt },
-                updatedAt: lastMsg?.timestamp || req.createdAt || new Date().toISOString(),
-                unread: !req.adminRead || messages.some((m) => m.sender === "customer" && !m.adminRead),
-                order: matchedOrder,
-            });
-        });
-
-        // 2. Scan localStorage for any other customer chat keys
-        try {
-            for (let i = 0; i < localStorage.length; i++) {
-                const key = localStorage.key(i);
-                if (!key) continue;
-
-                if (key.startsWith("shopkartCustomerChats_") || key.startsWith("shopkartSupportChats_")) {
-                    if (threadsMap.has(key)) continue;
-
-                    const messages = getChatMessages(key);
-                    if (messages.length === 0) continue;
-
-                    const lastMsg = messages[messages.length - 1];
-
-                    // Extract potential order ID from key
-                    let orderId = "";
-                    let isTicket = false;
-                    if (key.startsWith("shopkartSupportChats_")) {
-                        isTicket = true;
-                        const remainder = key.replace("shopkartSupportChats_", "");
-                        const sepIdx = remainder.lastIndexOf("_");
-                        orderId = sepIdx >= 0 ? remainder.slice(sepIdx + 1) : "";
-                    } else {
-                        const remainder = key.replace("shopkartCustomerChats_", "");
-                        if (!remainder.startsWith("general")) {
-                            orderId = remainder;
-                        }
-                    }
-
-                    const matchedOrder = orderId && orderId !== "general"
-                        ? orders.find((o) => String(o.orderId || o.id || o._id) === String(orderId))
-                        : null;
-
-                    const customerName =
-                        messages.find((m) => m.customerName)?.customerName ||
-                        matchedOrder?.customerName ||
-                        "Customer";
-                    const customerEmail =
-                        messages.find((m) => m.customerEmail)?.customerEmail ||
-                        matchedOrder?.customerEmail ||
-                        "";
-
-                    const matchedCustomer = customers.find(
-                        (c) =>
-                            (customerEmail && String(c.email || "").toLowerCase() === customerEmail.toLowerCase()) ||
-                            (customerName && String(c.name || "").toLowerCase() === customerName.toLowerCase())
-                    );
-
-                    const hasAdminReply = messages.some((m) => m.sender === "admin" || m.sender === "support");
-
-                    threadsMap.set(key, {
-                        key,
-                        id: `chat-${key}`,
-                        ticketId: isTicket ? "Ticket" : (orderId ? `Order #${orderId}` : "Live Chat"),
-                        orderId: orderId === "general" ? "" : orderId,
-                        customerName,
-                        customerEmail,
-                        customerPhone: matchedCustomer?.phone || matchedOrder?.phone || "",
-                        subject: orderId ? `Order #${orderId} Chat` : "Customer Live Chat",
-                        status: hasAdminReply ? "In Progress" : "Waiting for Admin",
-                        source: isTicket ? "Support Ticket" : (orderId ? "Order Support" : "Live Chat"),
-                        messages,
-                        lastMessage: lastMsg,
-                        updatedAt: lastMsg?.timestamp || new Date().toISOString(),
-                        unread: messages.some((m) => m.sender === "customer"),
-                        order: matchedOrder,
-                    });
-                }
-            }
-        } catch (e) {
-            console.error("Error reading chat keys from localStorage:", e);
-        }
-
-        // If URL specified a chatKey not yet present in threadsMap, add a stub
-        if (urlChatKey && !threadsMap.has(urlChatKey)) {
-            const msgs = getChatMessages(urlChatKey);
-            threadsMap.set(urlChatKey, {
-                key: urlChatKey,
-                id: `chat-${urlChatKey}`,
-                ticketId: urlTicketId || "Support Chat",
-                orderId: "",
-                customerName: msgs.find((m) => m.customerName)?.customerName || "Customer",
-                customerEmail: msgs.find((m) => m.customerEmail)?.customerEmail || "",
-                customerPhone: "",
-                subject: "Customer Live Chat",
-                status: "Waiting for Admin",
-                source: "Live Chat",
-                messages: msgs,
-                lastMessage: msgs[msgs.length - 1] || null,
-                updatedAt: new Date().toISOString(),
-                unread: false,
-                order: null,
-            });
-        }
-
-        const sorted = Array.from(threadsMap.values()).sort(
-            (a, b) => new Date(b.updatedAt) - new Date(a.updatedAt)
-        );
-
-        setThreads(sorted);
-
-        // Keep current selected thread active, prioritize URL parameter, or default to first
-        setSelectedThreadKey((prevKey) => {
-            if (urlChatKey && threadsMap.has(urlChatKey)) {
-                return urlChatKey;
-            }
-            if (urlTicketId) {
-                const found = sorted.find((t) => t.ticketId === urlTicketId || t.id === urlTicketId);
-                if (found) return found.key;
-            }
-            if (prevKey && threadsMap.has(prevKey)) {
-                return prevKey;
-            }
-            return sorted.length > 0 ? sorted[0].key : null;
-        });
-    };
-
-    // Initial load and global listeners
     useEffect(() => {
-        const syncBackendAndLoad = () => {
-            const adminToken = localStorage.getItem("shopkartAdminToken") || localStorage.getItem("shopkartToken");
-            if (adminToken) {
-                fetch(`${API_BASE_URL}/api/support/tickets`, {
-                    headers: { Authorization: `Bearer ${adminToken}` },
-                })
-                    .then((r) => (r.ok ? r.json() : null))
-                    .then((data) => {
-                        if (data && Array.isArray(data.tickets)) {
-                            const requests = readStorageArray("shopkartSupportRequests");
-                            const reqMap = new Map();
-                            requests.forEach((r) => reqMap.set(String(r.ticketId || r.id), r));
+        selectedThreadKeyRef.current = selectedThreadKey;
+    }, [selectedThreadKey]);
 
-                            data.tickets.forEach((bt) => {
-                                const id = String(bt.ticketId || bt.id);
-                                const existing = reqMap.get(id);
-                                reqMap.set(id, {
-                                    ...existing,
-                                    id,
-                                    ticketId: id,
-                                    chatKey: bt.chatKey,
-                                    orderId: bt.orderId,
-                                    customerName: bt.customerName,
-                                    customerEmail: bt.customerEmail,
-                                    subject: bt.subject,
-                                    category: bt.category,
-                                    message: bt.lastMessage || bt.description,
-                                    status: bt.status,
-                                    priority: bt.priority,
-                                    createdAt: bt.createdAt,
-                                    adminRead: existing?.adminRead !== undefined ? existing.adminRead : (bt.unreadCountAdmin === 0),
-                                });
-
-                                // Sync message history to chatKey if backend has messages
-                                if (Array.isArray(bt.messages) && bt.messages.length > 0 && bt.chatKey) {
-                                    const localMsgs = getChatMessages(bt.chatKey);
-                                    if (bt.messages.length > localMsgs.length) {
-                                        localStorage.setItem(bt.chatKey, JSON.stringify(bt.messages));
-                                    }
-                                }
-                            });
-
-                            localStorage.setItem(
-                                "shopkartSupportRequests",
-                                JSON.stringify(Array.from(reqMap.values()))
-                            );
-                        }
-                        loadAllThreads();
-                    })
-                    .catch(() => {
-                        loadAllThreads();
-                    });
-            } else {
-                loadAllThreads();
-            }
-        };
-
-        syncBackendAndLoad();
-
-        const handleUpdate = () => {
-            loadAllThreads();
-        };
-
-        const unsubscribe = subscribeToAllChats(() => {
-            loadAllThreads();
-        });
-
-        // Real-time synchronization polling for incoming tickets and threads
-        const stopQueuePolling = startAdminQueuePolling(loadAllThreads, 3500);
-
-        window.addEventListener("shopkart-support-requests-updated", handleUpdate);
-        window.addEventListener("shopkartSupportChatUpdated", handleUpdate);
-        window.addEventListener("storage", handleUpdate);
-
+    useEffect(() => {
+        isMountedRef.current = true;
         return () => {
-            unsubscribe();
-            stopQueuePolling();
-            window.removeEventListener("shopkart-support-requests-updated", handleUpdate);
-            window.removeEventListener("shopkartSupportChatUpdated", handleUpdate);
-            window.removeEventListener("storage", handleUpdate);
+            isMountedRef.current = false;
         };
-        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    // Subscribe to active thread messages
+    // Track socket status (4 states: connected, connecting, reconnecting, disconnected)
     useEffect(() => {
-        const timer = setTimeout(() => {
+        const unsub = subscribeToSocketStatus(({ role, status }) => {
+            if (role === "admin" && isMountedRef.current) {
+                const next = typeof navigator !== "undefined" && !navigator.onLine ? "disconnected" : status;
+                setSocketStatus(next);
+                if (next === "connected") {
+                    setThreadsError("");
+                    setReplyError("");
+                }
+            }
+        }, "admin");
+        const onOnline = () => isMountedRef.current && setSocketStatus(getSocketStatus("admin"));
+        const onOffline = () => isMountedRef.current && setSocketStatus("disconnected");
+        window.addEventListener("online", onOnline);
+        window.addEventListener("offline", onOffline);
+        return () => {
+            unsub();
+            window.removeEventListener("online", onOnline);
+            window.removeEventListener("offline", onOffline);
+        };
+    }, []);
+
+    // Load thread queue from MongoDB backend
+    const loadThreadsFromBackend = useCallback(async (showSpinner = false) => {
+        const adminToken = getRoleAuthToken("admin");
+        if (!adminToken) {
+            if (isMountedRef.current) {
+                setLoadingThreads(false);
+                setThreadsError("Admin authentication token missing. Please sign in to Admin Portal.");
+            }
+            return;
+        }
+
+        if (showSpinner && isMountedRef.current) {
+            setLoadingThreads(true);
+        }
+        setThreadsError("");
+
+        try {
+            const backendTickets = await fetchBackendTickets({ role: "admin", limit: 150 });
+            if (!isMountedRef.current) return;
+
+            const normalized = backendTickets
+                .map(normalizeBackendTicket)
+                .filter(Boolean);
+
+            if (urlChatKey && !normalized.some((t) => t.key === urlChatKey)) {
+                normalized.unshift({
+                    key: urlChatKey,
+                    id: urlTicketId || `chat-${urlChatKey}`,
+                    ticketId: urlTicketId || "Support Chat",
+                    orderId: "",
+                    customerName: "Customer",
+                    customerEmail: "",
+                    customerPhone: "",
+                    subject: "Customer Live Chat",
+                    status: "Waiting for Admin",
+                    source: "Live Chat",
+                    lastMessage: null,
+                    updatedAt: new Date().toISOString(),
+                    unreadCountAdmin: 0,
+                    unread: false,
+                });
+            }
+
+            normalized.sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
+            setThreads(normalized);
+
+            setSelectedThreadKey((prevKey) => {
+                if (urlChatKey && normalized.some((t) => t.key === urlChatKey)) {
+                    return urlChatKey;
+                }
+                if (urlTicketId) {
+                    const byTicket = normalized.find((t) => t.ticketId === urlTicketId || t.id === urlTicketId);
+                    if (byTicket) return byTicket.key;
+                }
+                if (prevKey && normalized.some((t) => t.key === prevKey)) {
+                    return prevKey;
+                }
+                return normalized.length > 0 ? normalized[0].key : null;
+            });
+        } catch {
+            if (isMountedRef.current) {
+                setThreadsError("Unable to load support inquiries from server.");
+            }
+        } finally {
+            if (isMountedRef.current) {
+                setLoadingThreads(false);
+            }
+        }
+    }, [urlChatKey, urlTicketId]);
+
+    // Merge incoming Socket.IO ticket update into threads list without re-fetching entire DB
+    const upsertThreadSummary = useCallback((rawTicket, incomingMsg = null) => {
+        const nextThread = normalizeBackendTicket(rawTicket);
+        if (!nextThread) return;
+
+        setThreads((prev) => {
+            const idx = prev.findIndex((t) => t.key === nextThread.key);
+            const isCurrentlySelected = selectedThreadKeyRef.current === nextThread.key;
+            const mergedThread = {
+                ...(idx >= 0 ? prev[idx] : {}),
+                ...nextThread,
+                unreadCountAdmin: isCurrentlySelected ? 0 : nextThread.unreadCountAdmin,
+                unread: isCurrentlySelected ? false : nextThread.unreadCountAdmin > 0,
+                ...(incomingMsg?.message
+                    ? {
+                          lastMessage: {
+                              text: incomingMsg.message,
+                              timestamp: incomingMsg.createdAt || new Date().toISOString(),
+                          },
+                          updatedAt: incomingMsg.createdAt || new Date().toISOString(),
+                      }
+                    : {}),
+            };
+
+            const nextList = idx >= 0
+                ? prev.map((t, i) => (i === idx ? mergedThread : t))
+                : [mergedThread, ...prev];
+
+            return [...nextList].sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
+        });
+    }, []);
+
+    // Initial load + Socket.IO Admin Queue Subscription
+    useEffect(() => {
+        const initTimer = setTimeout(() => {
+            loadThreadsFromBackend(true);
+        }, 0);
+
+        const unsubAdminQueue = subscribeToAdminSupportQueue({
+            onTicketCreated: (ticket) => {
+                if (!isMountedRef.current) return;
+                upsertThreadSummary(ticket);
+                playChatChime("message");
+                window.dispatchEvent(new Event("shopkart-support-requests-updated"));
+            },
+            onMessage: ({ chatKey, chatMessage, ticket }) => {
+                if (!isMountedRef.current) return;
+                if (ticket) {
+                    upsertThreadSummary(ticket, chatMessage);
+                }
+                if (
+                    chatMessage &&
+                    chatMessage.sender === "customer" &&
+                    chatMessage.id !== lastChimeMsgIdRef.current
+                ) {
+                    lastChimeMsgIdRef.current = chatMessage.id;
+                    playChatChime("message");
+                }
+                if (chatKey && selectedThreadKeyRef.current === chatKey) {
+                    markChatAsRead({ chatKey, role: "admin" });
+                }
+                window.dispatchEvent(new Event("shopkart-support-requests-updated"));
+            },
+            onTicketUpdated: (ticket) => {
+                if (!isMountedRef.current) return;
+                upsertThreadSummary(ticket);
+                window.dispatchEvent(new Event("shopkart-support-requests-updated"));
+            },
+            onMessagesRead: ({ chatKey, readerRole, unreadCountAdmin }) => {
+                if (!isMountedRef.current || readerRole !== "admin") return;
+                setThreads((prev) =>
+                    prev.map((t) =>
+                        t.key === chatKey
+                            ? {
+                                  ...t,
+                                  unreadCountAdmin: Number(unreadCountAdmin || 0),
+                                  unread: Number(unreadCountAdmin || 0) > 0,
+                              }
+                            : t
+                    )
+                );
+                window.dispatchEvent(new Event("shopkart-support-requests-updated"));
+            },
+        });
+
+        // Disconnected-only fallback polling (skips automatically when Socket.IO is connected)
+        const stopFallbackQueue = startAdminQueuePolling((backendTickets) => {
+            if (!isMountedRef.current) return;
+            const normalized = backendTickets.map(normalizeBackendTicket).filter(Boolean);
+            normalized.sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
+            setThreads(normalized);
+        }, 10000);
+
+        return () => {
+            clearTimeout(initTimer);
+            unsubAdminQueue();
+            stopFallbackQueue();
+        };
+    }, [loadThreadsFromBackend, upsertThreadSummary]);
+
+    // Load paginated messages & subscribe to active selected chat room
+    const loadSelectedChatMessages = useCallback(async (chatKey) => {
+        if (!chatKey) {
+            setActiveMessages([]);
+            return;
+        }
+
+        setMessagesError("");
+        const cached = getChatMessages(chatKey);
+        setActiveMessages(cached);
+        if (cached.length === 0) {
+            setLoadingMessages(true);
+        }
+
+        const res = await fetchChatHistory(chatKey, { role: "admin", limit: 50 });
+        if (!isMountedRef.current || selectedThreadKeyRef.current !== chatKey) return;
+        setLoadingMessages(false);
+
+        if (res.ok) {
+            setActiveMessages(res.messages);
+            setHasMoreMessages(res.hasMore);
+            if (res.unreadCountAdmin > 0) {
+                await markChatAsRead({ chatKey, role: "admin" });
+                setThreads((prev) =>
+                    prev.map((t) =>
+                        t.key === chatKey ? { ...t, unreadCountAdmin: 0, unread: false } : t
+                    )
+                );
+                window.dispatchEvent(new Event("shopkart-support-requests-updated"));
+            }
+        } else if (res.error) {
+            setMessagesError(res.error);
+        }
+    }, []);
+
+    useEffect(() => {
+        const initMsgTimer = setTimeout(() => {
             if (!selectedThreadKey) {
                 setActiveMessages([]);
                 return;
             }
-            const initial = getChatMessages(selectedThreadKey);
-            setActiveMessages(initial);
+            loadSelectedChatMessages(selectedThreadKey);
         }, 0);
 
-        // Mark adminRead in support requests
-        try {
-            const requests = readStorageArray("shopkartSupportRequests");
-            let changed = false;
-            requests.forEach((r) => {
-                if (r.chatKey === selectedThreadKey && !r.adminRead) {
-                    r.adminRead = true;
-                    changed = true;
-                }
-            });
-            if (changed) {
-                localStorage.setItem("shopkartSupportRequests", JSON.stringify(requests));
-                window.dispatchEvent(new Event("shopkart-support-requests-updated"));
-            }
-        } catch {
-            // ignore
+        if (!selectedThreadKey) {
+            return () => clearTimeout(initMsgTimer);
         }
 
-        const unsubscribe = subscribeToChat(selectedThreadKey, (updated, newMsg) => {
-            setActiveMessages(updated);
-            if (newMsg && newMsg.sender === "customer") {
-                playChatChime("message");
+        const unsubLocal = subscribeToChat(selectedThreadKey, (updated) => {
+            if (isMountedRef.current && selectedThreadKeyRef.current === selectedThreadKey) {
+                setActiveMessages(updated);
             }
         });
 
-        // Active background polling of MongoDB for current selected conversation
-        const stopChatPoll = startChatPolling(selectedThreadKey, (updated, newMsg) => {
-            setActiveMessages(updated);
-            if (newMsg && newMsg.sender === "customer") {
-                playChatChime("message");
-            }
-        }, 2500);
+        const unsubRealtime = subscribeToRealtimeChat(selectedThreadKey, {
+            role: "admin",
+            onMessagesUpdated: (updated, newMsg) => {
+                if (!isMountedRef.current || selectedThreadKeyRef.current !== selectedThreadKey) return;
+                setActiveMessages(updated);
+                if (newMsg && newMsg.sender === "customer") {
+                    markChatAsRead({ chatKey: selectedThreadKey, role: "admin" });
+                }
+            },
+        });
 
         return () => {
-            clearTimeout(timer);
-            unsubscribe();
-            stopChatPoll();
-            stopChatPolling(selectedThreadKey);
+            clearTimeout(initMsgTimer);
+            unsubLocal();
+            unsubRealtime();
         };
-    }, [selectedThreadKey]);
+    }, [selectedThreadKey, loadSelectedChatMessages]);
 
-    // Scroll to bottom on message change
+    // Auto-scroll to bottom when messages arrive
     useEffect(() => {
-        if (messagesEndRef.current) {
+        if (!loadingOlder && messagesEndRef.current) {
             messagesEndRef.current.scrollIntoView({ behavior: "smooth" });
         }
-    }, [activeMessages]);
+    }, [activeMessages.length, loadingOlder]);
 
-    // Current selected thread object
     const currentThread = useMemo(() => {
         return threads.find((t) => t.key === selectedThreadKey) || null;
     }, [threads, selectedThreadKey]);
 
-    // Filter threads
     const filteredThreads = useMemo(() => {
         return threads.filter((t) => {
-            // Status filter
-            if (statusFilter === "waiting" && t.status !== "Waiting for Admin") return false;
+            if (statusFilter === "waiting" && t.status !== "Waiting for Admin" && t.status !== "Open") return false;
             if (statusFilter === "progress" && t.status !== "In Progress") return false;
-            if (statusFilter === "resolved" && t.status !== "Resolved") return false;
+            if (statusFilter === "resolved" && t.status !== "Resolved" && t.status !== "Closed") return false;
 
-            // Search query
             if (searchQuery.trim()) {
                 const query = searchQuery.toLowerCase();
-                const matchName = String(t.customerName || "").toLowerCase().includes(query);
-                const matchEmail = String(t.customerEmail || "").toLowerCase().includes(query);
-                const matchOrder = String(t.orderId || "").toLowerCase().includes(query);
-                const matchTicket = String(t.ticketId || "").toLowerCase().includes(query);
-                const matchSnippet = String(t.lastMessage?.text || "").toLowerCase().includes(query);
-                return matchName || matchEmail || matchOrder || matchTicket || matchSnippet;
+                return (
+                    String(t.customerName || "").toLowerCase().includes(query) ||
+                    String(t.customerEmail || "").toLowerCase().includes(query) ||
+                    String(t.orderId || "").toLowerCase().includes(query) ||
+                    String(t.ticketId || "").toLowerCase().includes(query) ||
+                    String(t.lastMessage?.text || "").toLowerCase().includes(query)
+                );
             }
-
             return true;
         });
     }, [threads, statusFilter, searchQuery]);
 
-    // Quick Stats
     const stats = useMemo(() => {
         const total = threads.length;
-        const waiting = threads.filter((t) => t.status === "Waiting for Admin").length;
+        const waiting = threads.filter((t) => t.status === "Waiting for Admin" || t.status === "Open").length;
         const inProgress = threads.filter((t) => t.status === "In Progress").length;
-        const resolved = threads.filter((t) => t.status === "Resolved").length;
+        const resolved = threads.filter((t) => t.status === "Resolved" || t.status === "Closed").length;
         return { total, waiting, inProgress, resolved };
     }, [threads]);
 
-    // ========================================================
-    // ACTION: SEND ADMIN MESSAGE
-    // ========================================================
-    const handleSendReply = (textToSend = null) => {
+    const handleLoadOlderMessages = async () => {
+        if (loadingOlder || !hasMoreMessages || activeMessages.length === 0 || !selectedThreadKey) return;
+        setLoadingOlder(true);
+        const res = await fetchChatHistory(selectedThreadKey, {
+            role: "admin",
+            limit: 40,
+            before: activeMessages[0]?.createdAt,
+        });
+        if (isMountedRef.current) {
+            setLoadingOlder(false);
+            if (res.ok) {
+                setActiveMessages(res.messages);
+                setHasMoreMessages(res.hasMore);
+            }
+        }
+    };
+
+    const handleSendReply = async (textToSend = null) => {
         const text = (textToSend !== null ? textToSend : replyText).trim();
         if (!text || !selectedThreadKey || isSendingReply) return;
 
         setIsSendingReply(true);
         setReplyError("");
+        if (textToSend === null) setReplyText("");
 
-        try {
-            const newMsg = sendAdminMessage({
-                chatKey: selectedThreadKey,
-                message: text,
-                adminName: "ShopKart Support Executive",
+        const newMsg = sendAdminMessage({
+            chatKey: selectedThreadKey,
+            message: text,
+            adminName: "ShopKart Support Executive",
+        });
+
+        if (newMsg && isMountedRef.current) {
+            setActiveMessages((prev) => {
+                if (prev.some((m) => m.id === newMsg.id)) return prev;
+                return [...prev, newMsg];
             });
+        }
 
-            if (newMsg) {
-                if (textToSend === null) setReplyText("");
-                setActiveMessages((prev) => {
-                    if (prev.some((m) => m.id === newMsg.id)) return prev;
-                    return [...prev, newMsg];
-                });
+        if (newMsg?.deliveryPromise) {
+            const delivery = await newMsg.deliveryPromise;
+            if (!isMountedRef.current) return;
+
+            setActiveMessages(getChatMessages(selectedThreadKey));
+            if (delivery.ok) {
                 playChatChime("admin");
-            } else {
-                setReplyError("Failed to deliver message. Draft preserved.");
-            }
-
-            // Update status to "In Progress" in requests
-            try {
-                const requests = readStorageArray("shopkartSupportRequests");
-                let found = false;
-                requests.forEach((r) => {
-                    if (r.chatKey === selectedThreadKey) {
-                        if (r.status === "Waiting for Admin") {
-                            r.status = "In Progress";
-                        }
-                        r.adminRead = true;
-                        found = true;
-                    }
-                });
-                if (found) {
-                    localStorage.setItem("shopkartSupportRequests", JSON.stringify(requests));
-                    window.dispatchEvent(new Event("shopkart-support-requests-updated"));
+                if (delivery.ticket) {
+                    upsertThreadSummary(delivery.ticket, delivery.message);
                 }
-            } catch {
-                // ignore
+            } else {
+                setReplyError(delivery.error || "Failed to deliver reply. Click Retry on the failed message.");
             }
+        }
 
-            loadAllThreads();
-        } catch (err) {
-            console.error("Admin send reply error:", err);
-            setReplyError("Error delivering reply. Draft preserved.");
-        } finally {
+        if (isMountedRef.current) {
             setIsSendingReply(false);
         }
     };
 
-    // ========================================================
-    // ACTION: UPDATE STATUS
-    // ========================================================
-    const handleStatusChange = (newStatus) => {
+    const handleRetryAdminReply = async (msg) => {
         if (!selectedThreadKey) return;
-
-        try {
-            const requests = readStorageArray("shopkartSupportRequests");
-            let found = false;
-            requests.forEach((r) => {
-                if (r.chatKey === selectedThreadKey) {
-                    r.status = newStatus;
-                    found = true;
-                }
-            });
-
-            if (found) {
-                localStorage.setItem("shopkartSupportRequests", JSON.stringify(requests));
-            } else {
-                // If not in requests, add a stub record
-                requests.unshift({
-                    id: currentThread?.ticketId || `SUP-${Date.now()}`,
-                    chatKey: selectedThreadKey,
-                    orderId: currentThread?.orderId || "",
-                    customerName: currentThread?.customerName || "Customer",
-                    customerEmail: currentThread?.customerEmail || "",
-                    subject: currentThread?.subject || "Live Support",
-                    status: newStatus,
-                    createdAt: new Date().toISOString(),
-                    adminRead: true,
-                });
-                localStorage.setItem("shopkartSupportRequests", JSON.stringify(requests));
+        setReplyError("");
+        const res = await retrySupportMessage({
+            chatKey: selectedThreadKey,
+            messageObj: msg,
+            role: "admin",
+        });
+        if (isMountedRef.current) {
+            setActiveMessages(getChatMessages(selectedThreadKey));
+            if (res.ok && res.ticket) {
+                upsertThreadSummary(res.ticket, res.message);
+            } else if (!res.ok) {
+                setReplyError(res.error || "Retry failed.");
             }
-
-            if (newStatus === "Resolved") {
-                sendSystemOrAiMessage({
-                    chatKey: selectedThreadKey,
-                    message: "✅ This support inquiry has been marked as Resolved by ShopKart Admin.",
-                    sender: "system",
-                });
-            }
-
-            window.dispatchEvent(new Event("shopkart-support-requests-updated"));
-            loadAllThreads();
-        } catch (e) {
-            console.error("Error changing status:", e);
         }
     };
 
-    // ========================================================
-    // ACTION: DIRECT WHATSAPP ASSIST
-    // ========================================================
+    const handleStatusChange = async (newStatus) => {
+        if (!selectedThreadKey) return;
+        setReplyError("");
+
+        const result = await updateSupportTicketStatus({
+            ticketId: currentThread?.ticketId,
+            chatKey: selectedThreadKey,
+            status: newStatus,
+            role: "admin",
+        });
+
+        if (!result.ok) {
+            setReplyError(result.error || "Failed to update ticket status.");
+            return;
+        }
+
+        if (result.ticket) {
+            upsertThreadSummary(result.ticket);
+        }
+
+        if (newStatus === "Resolved") {
+            const sysMsg = sendSystemOrAiMessage({
+                chatKey: selectedThreadKey,
+                message: "✅ This support inquiry has been marked as Resolved by ShopKart Admin.",
+                sender: "system",
+                role: "admin",
+                persist: true,
+            });
+            if (sysMsg) {
+                setActiveMessages((prev) => [...prev, sysMsg]);
+            }
+        }
+
+        window.dispatchEvent(new Event("shopkart-support-requests-updated"));
+    };
+
     const handleOpenWhatsAppModal = () => {
         if (!currentThread) return;
         const orderId = currentThread.orderId || "";
@@ -563,9 +574,13 @@ function AdminSupport() {
         setWhatsappAlert(null);
 
         try {
+            const adminToken = getRoleAuthToken("admin");
             const response = await fetch(`${API_BASE_URL}/api/whatsapp/test-message`, {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
+                headers: {
+                    "Content-Type": "application/json",
+                    ...(adminToken ? { Authorization: `Bearer ${adminToken}` } : {}),
+                },
                 body: JSON.stringify({
                     phoneNumber: currentThread.customerPhone,
                     message: whatsappMsgText,
@@ -577,18 +592,18 @@ function AdminSupport() {
             if (response.ok && data.success) {
                 setWhatsappAlert({ type: "success", message: "WhatsApp message delivered to customer successfully!" });
 
-                // Add note in chat
                 sendSystemOrAiMessage({
                     chatKey: selectedThreadKey,
                     message: `📲 Admin sent WhatsApp update to ${currentThread.customerPhone}: "${whatsappMsgText}"`,
                     sender: "system",
+                    role: "admin",
+                    persist: true,
                 });
 
                 window.setTimeout(() => {
                     setWhatsappModalOpen(false);
                 }, 1800);
             } else {
-                // If backend WhatsApp is offline, fallback to wa.me browser link
                 const cleanPhone = String(currentThread.customerPhone).replace(/\D/g, "");
                 const waNumber = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
                 const waUrl = `https://wa.me/${waNumber}?text=${encodeURIComponent(whatsappMsgText)}`;
@@ -604,7 +619,6 @@ function AdminSupport() {
                 }, 2200);
             }
         } catch {
-            // Fallback to wa.me link
             const cleanPhone = String(currentThread.customerPhone).replace(/\D/g, "");
             const waNumber = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
             const waUrl = `https://wa.me/${waNumber}?text=${encodeURIComponent(whatsappMsgText)}`;
@@ -623,7 +637,6 @@ function AdminSupport() {
         }
     };
 
-    // Quick Reply Templates
     const quickReplies = [
         "Hello! I am here to assist you.",
         "Your order has been verified and is on the way!",
@@ -634,9 +647,7 @@ function AdminSupport() {
 
     return (
         <div className="admin-support-page">
-            {/* ========================================================
-                PAGE HEADER
-            ======================================================== */}
+            {/* PAGE HEADER */}
             <div className="admin-support-header">
                 <div className="admin-support-title-group">
                     <h1>
@@ -644,7 +655,27 @@ function AdminSupport() {
                         Customer Support Desk
                     </h1>
                     <p>
-                        Real-time customer live chat assistance, ticket management & WhatsApp resolution portal
+                        Real-time customer live chat assistance, ticket management &amp; WhatsApp resolution portal{" "}
+                        <span
+                            style={{
+                                color:
+                                    socketStatus === "connected"
+                                        ? "#16a34a"
+                                        : socketStatus === "disconnected"
+                                            ? "#dc2626"
+                                            : "#d97706",
+                                fontWeight: 700,
+                                fontSize: "12px",
+                            }}
+                        >
+                            {socketStatus === "connected"
+                                ? "● Connected"
+                                : socketStatus === "disconnected"
+                                    ? "● Disconnected"
+                                    : socketStatus === "connecting"
+                                        ? "● Connecting..."
+                                        : "● Reconnecting..."}
+                        </span>
                     </p>
                 </div>
 
@@ -684,12 +715,24 @@ function AdminSupport() {
                 </div>
             </div>
 
-            {/* ========================================================
-                DESK TWO-COLUMN CANVAS
-            ======================================================== */}
+            {threadsError && (
+                <div className="support-chat-error-banner" style={{ borderRadius: "10px" }}>
+                    <AlertCircle size={16} />
+                    <span>{threadsError}</span>
+                    <button
+                        type="button"
+                        onClick={() => loadThreadsFromBackend(true)}
+                        style={{ background: "#fff", border: "1px solid #fca5a5", borderRadius: "6px", padding: "4px 10px", cursor: "pointer", fontWeight: 600 }}
+                    >
+                        Retry
+                    </button>
+                </div>
+            )}
+
+            {/* DESK TWO-COLUMN CANVAS */}
             <div className="admin-support-desk">
-                {/* ---------------- LEFT: THREADS LIST ---------------- */}
-                <div className="support-threads-panel">
+                {/* LEFT: THREADS LIST */}
+                <div className={`support-threads-panel ${mobileShowCanvas ? "mobile-hidden" : ""}`}>
                     <div className="support-threads-search-bar">
                         <div className="support-search-input-wrap">
                             <Search size={16} />
@@ -735,7 +778,12 @@ function AdminSupport() {
                     </div>
 
                     <div className="support-threads-list">
-                        {filteredThreads.length === 0 ? (
+                        {loadingThreads ? (
+                            <div className="support-empty-state">
+                                <RefreshCw size={28} className="spin-icon" />
+                                <p>Loading customer conversations...</p>
+                            </div>
+                        ) : filteredThreads.length === 0 ? (
                             <div className="support-empty-state">
                                 <MessageSquare size={36} />
                                 <h3>No Inquiries Found</h3>
@@ -744,19 +792,27 @@ function AdminSupport() {
                         ) : (
                             filteredThreads.map((thread) => {
                                 const isSelected = thread.key === selectedThreadKey;
-                                const isWaiting = thread.status === "Waiting for Admin";
-                                const isResolved = thread.status === "Resolved";
+                                const isWaiting = thread.status === "Waiting for Admin" || thread.status === "Open";
+                                const isResolved = thread.status === "Resolved" || thread.status === "Closed";
 
                                 return (
                                     <div
                                         key={thread.key}
                                         className={`support-thread-card ${isSelected ? "selected" : ""}`}
-                                        onClick={() => setSelectedThreadKey(thread.key)}
+                                        onClick={() => {
+                                            setSelectedThreadKey(thread.key);
+                                            setMobileShowCanvas(true);
+                                        }}
                                     >
                                         <div className="thread-card-top">
                                             <div className="thread-customer-name">
                                                 {thread.unread && <span className="thread-unread-dot" />}
                                                 <span>{thread.customerName}</span>
+                                                {thread.unreadCountAdmin > 0 && (
+                                                    <span style={{ fontSize: "10px", background: "#ef4444", color: "#fff", borderRadius: "999px", padding: "1px 6px", fontWeight: 700 }}>
+                                                        {thread.unreadCountAdmin}
+                                                    </span>
+                                                )}
                                             </div>
                                             <span className="thread-time">
                                                 {formatTimeAgo(thread.updatedAt)}
@@ -795,8 +851,18 @@ function AdminSupport() {
                     </div>
                 </div>
 
-                {/* ---------------- RIGHT: CONVERSATION CANVAS ---------------- */}
-                <div className="support-canvas-panel">
+                {/* RIGHT: CONVERSATION CANVAS */}
+                <div className={`support-canvas-panel ${!mobileShowCanvas ? "mobile-hidden" : ""}`}>
+                    <div className="support-mobile-back-bar">
+                        <button
+                            type="button"
+                            className="support-mobile-back-btn"
+                            onClick={() => setMobileShowCanvas(false)}
+                        >
+                            <ArrowLeft size={15} /> Back to Conversations
+                        </button>
+                    </div>
+
                     {!currentThread ? (
                         <div className="support-empty-state">
                             <Headphones size={48} />
@@ -840,7 +906,6 @@ function AdminSupport() {
                                 </div>
 
                                 <div className="canvas-header-actions">
-                                    {/* Direct WhatsApp Assist Button */}
                                     {currentThread.customerPhone && (
                                         <button
                                             type="button"
@@ -853,20 +918,20 @@ function AdminSupport() {
                                         </button>
                                     )}
 
-                                    {/* Status Selector */}
                                     <select
                                         className="canvas-status-select"
                                         value={currentThread.status}
                                         onChange={(e) => handleStatusChange(e.target.value)}
                                     >
+                                        <option value="Open">Open</option>
                                         <option value="Waiting for Admin">Waiting for Admin</option>
                                         <option value="In Progress">In Progress</option>
                                         <option value="Resolved">Resolved</option>
+                                        <option value="Closed">Closed</option>
                                     </select>
                                 </div>
                             </div>
 
-                            {/* Order Context Banner (if tied to order) */}
                             {currentThread.orderId && (
                                 <div className="support-order-banner">
                                     <div className="order-banner-left">
@@ -874,16 +939,6 @@ function AdminSupport() {
                                         <span>
                                             Linked Order: <strong>#{currentThread.orderId}</strong>
                                         </span>
-                                        {currentThread.order?.totalAmount && (
-                                            <span className="order-badge-pill">
-                                                ₹{Number(currentThread.order.totalAmount).toLocaleString("en-IN")}
-                                            </span>
-                                        )}
-                                        {currentThread.order?.orderStatus && (
-                                            <span className="order-badge-pill">
-                                                Status: {currentThread.order.orderStatus}
-                                            </span>
-                                        )}
                                     </div>
 
                                     <Link
@@ -903,9 +958,49 @@ function AdminSupport() {
                                 </div>
                             )}
 
+                            {messagesError && (
+                                <div className="support-chat-error-banner">
+                                    <AlertCircle size={15} />
+                                    <span>{messagesError}</span>
+                                    <button
+                                        type="button"
+                                        onClick={() => loadSelectedChatMessages(selectedThreadKey)}
+                                        style={{ background: "#fff", border: "1px solid #fca5a5", borderRadius: "6px", padding: "3px 8px", cursor: "pointer", fontWeight: 600 }}
+                                    >
+                                        Reload
+                                    </button>
+                                </div>
+                            )}
+
                             {/* Message Feed */}
                             <div className="support-chat-feed">
-                                {activeMessages.length === 0 ? (
+                                {hasMoreMessages && (
+                                    <button
+                                        type="button"
+                                        onClick={handleLoadOlderMessages}
+                                        disabled={loadingOlder}
+                                        style={{
+                                            alignSelf: "center",
+                                            background: "#fff",
+                                            border: "1px solid #cbd5e1",
+                                            borderRadius: "999px",
+                                            padding: "5px 14px",
+                                            fontSize: "12px",
+                                            fontWeight: 600,
+                                            cursor: "pointer",
+                                            marginBottom: "8px",
+                                        }}
+                                    >
+                                        {loadingOlder ? "Loading older messages..." : "Load earlier messages"}
+                                    </button>
+                                )}
+
+                                {loadingMessages && activeMessages.length === 0 ? (
+                                    <div className="support-empty-state">
+                                        <RefreshCw size={28} className="spin-icon" />
+                                        <p>Loading conversation history...</p>
+                                    </div>
+                                ) : activeMessages.length === 0 ? (
                                     <div className="support-empty-state">
                                         <Sparkles size={32} />
                                         <h3>Conversation Ready</h3>
@@ -917,6 +1012,7 @@ function AdminSupport() {
                                         const isAdmin = msg.sender === "admin" || msg.sender === "support";
                                         const isAi = msg.sender === "ai";
                                         const isSystem = msg.sender === "system";
+                                        const deliveryStatus = msg.deliveryStatus || "sent";
 
                                         let typeClass = "customer";
                                         if (isAdmin) typeClass = "admin";
@@ -926,16 +1022,43 @@ function AdminSupport() {
                                         return (
                                             <div key={msg.id || index} className={`chat-bubble-wrap ${typeClass}`}>
                                                 <div className="chat-sender-label">
-                                                    {isCustomer && (msg.customerName || currentThread.customerName)}
-                                                    {isAdmin && (msg.adminName || "ShopKart Support")}
+                                                    {isCustomer && (msg.senderName || msg.customerName || currentThread.customerName)}
+                                                    {isAdmin && (msg.senderName || msg.adminName || "ShopKart Support")}
                                                     {isAi && "🤖 ShopKart Assistant"}
                                                     {isSystem && "System Notice"}
                                                 </div>
 
                                                 <div className="chat-bubble">
                                                     {msg.text || msg.message}
-                                                    <span className="chat-bubble-time">
-                                                        {formatMessageTime(msg.timestamp)}
+                                                    <span className="chat-bubble-time" style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                                                        <span>{formatMessageTime(msg.createdAt || msg.timestamp)}</span>
+                                                        {isAdmin && deliveryStatus === "sending" && (
+                                                            <span style={{ opacity: 0.85 }}><Clock size={10} /> Sending</span>
+                                                        )}
+                                                        {isAdmin && deliveryStatus === "sent" && (
+                                                            <span style={{ color: "#bfdbfe" }}><Check size={10} /></span>
+                                                        )}
+                                                        {isAdmin && deliveryStatus === "failed" && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleRetryAdminReply(msg)}
+                                                                style={{
+                                                                    background: "#fee2e2",
+                                                                    color: "#b91c1c",
+                                                                    border: "1px solid #fecaca",
+                                                                    borderRadius: "999px",
+                                                                    padding: "1px 6px",
+                                                                    fontSize: "10px",
+                                                                    fontWeight: 700,
+                                                                    cursor: "pointer",
+                                                                    display: "inline-flex",
+                                                                    alignItems: "center",
+                                                                    gap: "3px",
+                                                                }}
+                                                            >
+                                                                <RotateCw size={10} /> Retry
+                                                            </button>
+                                                        )}
                                                     </span>
                                                 </div>
                                             </div>
@@ -955,6 +1078,7 @@ function AdminSupport() {
                                         key={idx}
                                         type="button"
                                         className="quick-reply-btn"
+                                        disabled={isSendingReply}
                                         onClick={() => handleSendReply(qr)}
                                     >
                                         {qr}
@@ -993,7 +1117,7 @@ function AdminSupport() {
                                     disabled={!replyText.trim() || isSendingReply}
                                     onClick={() => handleSendReply()}
                                 >
-                                    <Send size={16} />
+                                    {isSendingReply ? <span className="support-sending-spinner" /> : <Send size={16} />}
                                     {isSendingReply ? "Sending..." : "Send Reply"}
                                 </button>
 
@@ -1014,9 +1138,7 @@ function AdminSupport() {
                 </div>
             </div>
 
-            {/* ========================================================
-                WHATSAPP ASSIST MODAL
-            ======================================================== */}
+            {/* WHATSAPP ASSIST MODAL */}
             {whatsappModalOpen && (
                 <div
                     style={{
@@ -1043,14 +1165,7 @@ function AdminSupport() {
                         }}
                         onClick={(e) => e.stopPropagation()}
                     >
-                        <div
-                            style={{
-                                display: "flex",
-                                alignItems: "center",
-                                gap: "10px",
-                                marginBottom: "16px",
-                            }}
-                        >
+                        <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "16px" }}>
                             <div
                                 style={{
                                     width: "36px",

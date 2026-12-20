@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import API_BASE_URL from "../../config/api";
+import { getRoleAuthToken, getSupportSocket } from "../../services/socketClient";
 import {
     sendAdminMessage,
     subscribeToAllChats,
@@ -253,6 +254,8 @@ function AdminNotifications() {
     const [search, setSearch] = useState("");
     const [selectedSupportRequest, setSelectedSupportRequest] =
         useState(null);
+    const [selectedGeneralNotification, setSelectedGeneralNotification] =
+        useState(null);
     const [customerChats, setCustomerChats] = useState([]);
     const [selectedCustomerChat, setSelectedCustomerChat] =
         useState(null);
@@ -260,7 +263,7 @@ function AdminNotifications() {
     const [adminChatReply, setAdminChatReply] = useState("");
 
     const loadNotifications = async () => {
-        const token = localStorage.getItem("shopkartAdminToken") || localStorage.getItem("shopkartToken");
+        const token = getRoleAuthToken("admin");
         let serverNotifications = null;
 
         if (token) {
@@ -281,7 +284,7 @@ function AdminNotifications() {
 
         const savedNotifications = serverNotifications !== null
             ? serverNotifications
-            : readArray("shopkartAdminNotifications");
+            : readArray("shopkartNotifications");
 
         const savedSupportRequests = readArray(
             "shopkartSupportRequests"
@@ -350,8 +353,14 @@ function AdminNotifications() {
             refreshCustomerChats();
         });
 
+        const adminSocket = getSupportSocket("admin");
+        adminSocket.on("notification:created", loadNotifications);
+        adminSocket.on("notification:updated", loadNotifications);
+
         return () => {
             clearTimeout(initialTimer);
+            adminSocket.off("notification:created", loadNotifications);
+            adminSocket.off("notification:updated", loadNotifications);
             events.forEach((eventName) => {
                 window.removeEventListener(
                     eventName,
@@ -449,19 +458,18 @@ function AdminNotifications() {
         const query = search.trim().toLowerCase();
 
         return allNotifications.filter((item) => {
+            const typeLower = String(item.type || "").toLowerCase();
             const matchesFilter =
                 filter === "All" ||
                 (filter === "Unread" && !item.read) ||
                 (filter === "Support" &&
-                    item.type === "support") ||
+                    typeLower === "support") ||
                 (filter === "Orders" &&
-                    ["order", "orders"].includes(
-                        String(item.type).toLowerCase()
-                    )) ||
+                    (typeLower.includes("order") ||
+                        typeLower.includes("shipment") ||
+                        ["shipped", "packed", "processing", "delivered"].includes(typeLower))) ||
                 (filter === "Payments" &&
-                    ["payment", "payments"].includes(
-                        String(item.type).toLowerCase()
-                    ));
+                    typeLower.includes("payment"));
 
             const matchesSearch =
                 !query ||
@@ -471,6 +479,7 @@ function AdminNotifications() {
                     item.customerName,
                     item.customerEmail,
                     item.subject,
+                    item.orderId,
                 ].some((value) =>
                     String(value || "")
                         .toLowerCase()
@@ -489,10 +498,10 @@ function AdminNotifications() {
         if (!notification) return;
 
         const notifId = notification._id || notification.id;
-        const token = localStorage.getItem("shopkartAdminToken") || localStorage.getItem("shopkartToken");
+        const token = getRoleAuthToken("admin");
 
         // 1. Mark read on backend if this has a MongoDB ID
-        if (token && notifId && !String(notifId).startsWith("support-notification-") && !String(notifId).startsWith("notification-")) {
+        if (token && notifId && /^[0-9a-fA-F]{24}$/.test(String(notifId))) {
             fetch(`${API_BASE_URL}/api/notifications/${notifId}/read`, {
                 method: "PATCH",
                 headers: {
@@ -579,8 +588,65 @@ function AdminNotifications() {
         }
     };
 
+    const resolveAdminDestination = (notification) => {
+        const typeLower = String(notification?.type || "").toLowerCase();
+        const meta = notification?.metadata && typeof notification.metadata === "object"
+            ? notification.metadata
+            : {};
+        const orderId = String(notification?.orderId || meta.orderId || "").trim();
+        const chatKey = String(notification?.chatKey || meta.chatKey || notification?.request?.chatKey || "").trim();
+        const ticketId = String(notification?.ticketId || meta.ticketId || notification?.request?.ticketId || notification?.requestId || "").trim();
+
+        if (typeLower === "support" || chatKey || ticketId) {
+            return { kind: "support", label: "View Chat", route: "/admin/support" };
+        }
+        if (typeLower.includes("payment")) {
+            if (orderId) {
+                return { kind: "route", label: "View Payment", route: `/admin/payments?search=${encodeURIComponent(orderId)}` };
+            }
+            return { kind: "route", label: "View Payments", route: "/admin/payments" };
+        }
+        if (
+            typeLower.includes("order") ||
+            typeLower.includes("shipment") ||
+            ["shipped", "packed", "processing", "delivered"].includes(typeLower)
+        ) {
+            if (orderId) {
+                return { kind: "route", label: "View Order", route: `/admin/orders/${encodeURIComponent(orderId)}` };
+            }
+            return { kind: "route", label: "View Orders", route: "/admin/orders" };
+        }
+        if (typeLower.includes("stock") || typeLower.includes("inventory") || typeLower.includes("product")) {
+            return { kind: "route", label: "View Inventory", route: "/admin/inventory" };
+        }
+        if (typeLower.includes("customer")) {
+            return { kind: "route", label: "View Customers", route: "/admin/customers" };
+        }
+        if (orderId) {
+            return { kind: "route", label: "View Order", route: `/admin/orders/${encodeURIComponent(orderId)}` };
+        }
+        return { kind: "details", label: "View Details", route: null };
+    };
+
+    const handleAdminNotificationClick = (notification) => {
+        if (!notification) return;
+        const dest = resolveAdminDestination(notification);
+        if (dest.kind === "support") {
+            handleViewChat(notification);
+            return;
+        }
+        if (!notification.read) {
+            markNotificationRead(notification);
+        }
+        if (dest.route) {
+            navigate(dest.route);
+        } else {
+            setSelectedGeneralNotification(notification);
+        }
+    };
+
     const markAllAsRead = () => {
-        const token = localStorage.getItem("shopkartAdminToken") || localStorage.getItem("shopkartToken");
+        const token = getRoleAuthToken("admin");
         if (token) {
             fetch(`${API_BASE_URL}/api/notifications/read-all`, {
                 method: "PATCH",
@@ -614,6 +680,18 @@ function AdminNotifications() {
     };
 
     const clearAll = () => {
+        const token = getRoleAuthToken("admin");
+        if (token) {
+            fetch(`${API_BASE_URL}/api/notifications/clear`, {
+                method: "DELETE",
+                headers: {
+                    Authorization: `Bearer ${token}`,
+                },
+            }).catch((err) => {
+                console.warn("Backend clear notifications error:", err);
+            });
+        }
+
         localStorage.setItem(
             "shopkartNotifications",
             JSON.stringify([])
@@ -1032,10 +1110,22 @@ function AdminNotifications() {
                         }}
                     >
                         {filteredNotifications.map(
-                            (notification) => (
+                            (notification) => {
+                                const destination = resolveAdminDestination(notification);
+                                return (
                                 <div
                                     key={notification.id}
+                                    role="button"
+                                    tabIndex={0}
+                                    onClick={() => handleAdminNotificationClick(notification)}
+                                    onKeyDown={(e) => {
+                                        if (e.key === "Enter" || e.key === " ") {
+                                            e.preventDefault();
+                                            handleAdminNotificationClick(notification);
+                                        }
+                                    }}
                                     style={{
+                                        cursor: "pointer",
                                         border:
                                             notification.read
                                                 ? "1px solid #e2e8f0"
@@ -1265,30 +1355,27 @@ function AdminNotifications() {
                                                 flexShrink: 0,
                                             }}
                                         >
-                                            {notification.type ===
-                                                "support" && (
-                                                <button
-                                                    type="button"
-                                                    className="admin-filter-button"
-                                                    onClick={() =>
-                                                        handleViewChat(
-                                                            notification
-                                                        )
-                                                    }
-                                                >
-                                                    View Chat
-                                                </button>
-                                            )}
+                                            <button
+                                                type="button"
+                                                className="admin-filter-button"
+                                                onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    handleAdminNotificationClick(notification);
+                                                }}
+                                            >
+                                                {destination.label} →
+                                            </button>
 
                                             {!notification.read && (
                                                 <button
                                                     type="button"
                                                     className="admin-filter-button"
-                                                    onClick={() =>
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
                                                         markNotificationRead(
                                                             notification
-                                                        )
-                                                    }
+                                                        );
+                                                    }}
                                                 >
                                                     Mark Read
                                                 </button>
@@ -1296,7 +1383,8 @@ function AdminNotifications() {
                                         </div>
                                     </div>
                                 </div>
-                            )
+                                );
+                            }
                         )}
                     </div>
                 )}
@@ -1788,6 +1876,61 @@ function AdminNotifications() {
                                 Send Reply
                             </button>
                         </form>
+                    </div>
+                </div>
+            )}
+
+            {selectedGeneralNotification && (
+                <div
+                    style={{
+                        position: "fixed",
+                        inset: 0,
+                        background: "rgba(15, 23, 42, 0.48)",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        padding: "20px",
+                        zIndex: 1000,
+                    }}
+                    onClick={() => setSelectedGeneralNotification(null)}
+                >
+                    <div
+                        style={{
+                            width: "min(560px, 100%)",
+                            background: "#ffffff",
+                            borderRadius: "16px",
+                            padding: "24px",
+                            boxShadow: "0 24px 70px rgba(15, 23, 42, 0.25)",
+                        }}
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "10px" }}>
+                            <h2 style={{ margin: 0, fontSize: "18px", color: "#0f172a" }}>
+                                {getIcon(selectedGeneralNotification)} {selectedGeneralNotification.title}
+                            </h2>
+                            <button
+                                type="button"
+                                className="admin-filter-button"
+                                onClick={() => setSelectedGeneralNotification(null)}
+                            >
+                                ✕
+                            </button>
+                        </div>
+                        <p style={{ margin: "0 0 12px", color: "#64748b", fontSize: "12px" }}>
+                            {formatDate(selectedGeneralNotification.createdAt)}
+                        </p>
+                        <p style={{ margin: "0 0 20px", color: "#334155", lineHeight: 1.6, fontSize: "14px" }}>
+                            {selectedGeneralNotification.message}
+                        </p>
+                        <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px" }}>
+                            <button
+                                type="button"
+                                className="admin-secondary-button"
+                                onClick={() => setSelectedGeneralNotification(null)}
+                            >
+                                Close
+                            </button>
+                        </div>
                     </div>
                 </div>
             )}

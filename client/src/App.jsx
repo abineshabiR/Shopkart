@@ -74,18 +74,18 @@ function AdminRoute({ children }) {
         localStorage.getItem("adminLoggedIn") === "true";
     const adminAccess =
         localStorage.getItem("adminAccess") === "admin";
+    const adminToken =
+        localStorage.getItem("shopkartAdminToken") || "";
 
-    let role = "admin";
+    let role = "";
     try {
         const userObj = JSON.parse(localStorage.getItem("adminUser") || "{}");
-        if (userObj && userObj.role && userObj.role !== "admin") {
-            role = userObj.role;
-        }
+        role = userObj?.role || "";
     } catch {
-        role = "admin";
+        // invalid JSON in adminUser
     }
 
-    if (!isAdminLoggedIn || !adminAccess || role !== "admin") {
+    if (!isAdminLoggedIn || !adminAccess || !adminToken || role !== "admin") {
 
         return (
             <Navigate
@@ -334,6 +334,11 @@ function App() {
                     <Route
                         path="shipments"
                         element={<AdminShipments />}
+                    />
+
+                    <Route
+                        path="shipments/:orderId"
+                        element={<AdminOrderDetails />}
                     />
 
 

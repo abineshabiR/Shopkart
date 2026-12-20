@@ -89,6 +89,14 @@ function Cart() {
                         .map(String);
                     const currentProduct = identifiers.map((id) => productMap.get(id)).find(Boolean);
                     if (!currentProduct) {
+                        if (item.stock !== 0 || !item.unavailable) {
+                            changed = true;
+                            return {
+                                ...item,
+                                stock: 0,
+                                unavailable: true,
+                            };
+                        }
                         return item;
                     }
 
@@ -96,6 +104,9 @@ function Cart() {
                     let liveStock = typeof currentProduct.stock === "object" && currentProduct.stock !== null
                         ? Number(currentProduct.stock.quantity ?? currentProduct.stock.count ?? 0)
                         : Number(currentProduct.stock ?? 0);
+                    if (currentProduct.inStock === false || currentProduct.availability === "Out of stock") {
+                        liveStock = 0;
+                    }
 
                     // Variant check
                     if (Array.isArray(currentProduct.variants) && currentProduct.variants.length > 0) {
@@ -125,12 +136,13 @@ function Cart() {
                         }
                     }
 
-                    if (item.price !== livePrice || item.stock !== liveStock) {
+                    if (item.price !== livePrice || item.stock !== liveStock || item.unavailable) {
                         changed = true;
                         return {
                             ...item,
                             price: livePrice,
                             stock: liveStock,
+                            unavailable: false,
                         };
                     }
                     return item;
@@ -252,7 +264,8 @@ function Cart() {
             }
 
             const currentQuantity = Number(item.quantity) || 1;
-            const stock = Number(item.stock ?? item.maxQuantity) || 999999;
+            const rawStockVal = item.stock ?? item.maxQuantity;
+            const stock = rawStockVal !== undefined && rawStockVal !== null && rawStockVal !== "" ? Number(rawStockVal) : 999999;
 
             if (currentQuantity >= stock) {
                 showToast(`Maximum available stock (${stock}) reached`, "error");
@@ -503,7 +516,8 @@ function Cart() {
                                 ? Math.round(((rawMrp - unitPrice) / rawMrp) * 100)
                                 : 0;
                             const itemTotal = unitPrice * quantity;
-                            const stock = Number(product.stock ?? product.maxQuantity) || 999999;
+                            const rawStockVal = product.stock ?? product.maxQuantity;
+                            const stock = rawStockVal !== undefined && rawStockVal !== null && rawStockVal !== "" ? Number(rawStockVal) : 999999;
                             const isLowStock = stock > 0 && stock <= 5;
                             const isOutOfStock = stock <= 0;
 

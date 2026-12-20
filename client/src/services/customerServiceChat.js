@@ -1,5 +1,10 @@
-import { addCustomerNotification } from "../utils/customerNotifications";
 import API_BASE_URL from "../config/api";
+import {
+    getRoleAuthToken,
+    getSupportSocket,
+    joinChatRoom,
+    emitTypingIndicator,
+} from "./socketClient";
 
 // Shared BroadcastChannel for zero-latency, cross-tab and cross-window sync
 const CHANNEL_NAME = "shopkart_customer_service_chat";
@@ -13,7 +18,7 @@ try {
     broadcastChannel = null;
 }
 
-// Web Audio API chime for live message alerts (no external audio files required)
+// Web Audio API chime for live message alerts
 export function playChatChime(type = "message") {
     try {
         if (typeof window === "undefined") return;
@@ -22,7 +27,7 @@ export function playChatChime(type = "message") {
 
         const ctx = new AudioContext();
         if (ctx.state === "suspended") {
-            ctx.resume();
+            ctx.resume().catch(() => {});
         }
 
         const osc = ctx.createOscillator();
@@ -32,7 +37,6 @@ export function playChatChime(type = "message") {
         gain.gain.setValueAtTime(0.04, ctx.currentTime);
 
         if (type === "admin") {
-            // Friendly double chime for admin reply
             osc.frequency.setValueAtTime(587.33, ctx.currentTime); // D5
             osc.frequency.setValueAtTime(880, ctx.currentTime + 0.1); // A5
             gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
@@ -41,7 +45,6 @@ export function playChatChime(type = "message") {
             osc.start();
             osc.stop(ctx.currentTime + 0.36);
         } else {
-            // Soft single chime for customer or general message
             osc.frequency.setValueAtTime(523.25, ctx.currentTime); // C5
             osc.frequency.setValueAtTime(659.25, ctx.currentTime + 0.08); // E5
             gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.28);
@@ -63,15 +66,17 @@ export function getCurrentCustomer() {
         const user = JSON.parse(localStorage.getItem("shopkartUser") || "null");
         if (user && (user.name || user.email || user.fullName)) {
             return {
+                id: user.id || user._id || user.userId || "",
                 name: user.name || user.fullName || "Customer",
-                email: user.email || "",
-                phone: user.phone || user.mobile || "",
+                email: String(user.email || "").toLowerCase().trim(),
+                phone: user.phone || user.mobileNumber || user.mobile || "",
             };
         }
     } catch {
         // ignore
     }
     return {
+        id: "",
         name: "Customer",
         email: "",
         phone: "",
@@ -79,7 +84,16 @@ export function getCurrentCustomer() {
 }
 
 /**
- * Get customer recent orders for order selector in chat
+ * Account-isolated storage key for cached support requests
+ */
+export function getSupportRequestsStorageKey() {
+    const customer = getCurrentCustomer();
+    const uid = customer.id || (customer.email ? customer.email.replace(/[^a-z0-9]/g, "_") : "guest");
+    return `shopkartSupportRequests_${uid}`;
+}
+
+/**
+ * Get customer recent orders from localStorage fallback
  */
 export function getCustomerRecentOrders() {
     try {
@@ -89,19 +103,50 @@ export function getCustomerRecentOrders() {
         const customer = getCurrentCustomer();
         const email = String(customer.email || "").trim().toLowerCase();
 
-        return orders.filter((order) => {
-            if (!email) return true;
-            const orderEmail = String(
-                order?.customer?.email ||
-                order?.customerEmail ||
-                order?.email ||
-                ""
-            ).trim().toLowerCase();
-            return !orderEmail || orderEmail === email;
-        }).slice(0, 10);
+        return orders
+            .filter((order) => {
+                if (!email) return true;
+                const orderEmail = String(
+                    order?.customer?.email ||
+                    order?.customerEmail ||
+                    order?.email ||
+                    ""
+                ).trim().toLowerCase();
+                return !orderEmail || orderEmail === email;
+            })
+            .slice(0, 15);
     } catch {
         return [];
     }
+}
+
+/**
+ * Fetch authenticated customer's live orders from MongoDB backend
+ */
+export async function fetchCustomerOrders() {
+    const token = getRoleAuthToken("customer");
+    if (!token) {
+        return getCustomerRecentOrders();
+    }
+
+    try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 6000);
+        const res = await fetch(`${API_BASE_URL}/api/orders`, {
+            headers: { Authorization: `Bearer ${token}` },
+            signal: controller.signal,
+        });
+        clearTimeout(timeoutId);
+
+        if (res.ok) {
+            const data = await res.json();
+            const list = Array.isArray(data?.orders) ? data.orders : Array.isArray(data) ? data : [];
+            return list.slice(0, 15);
+        }
+    } catch {
+        // Fallback to local cache when offline
+    }
+    return getCustomerRecentOrders();
 }
 
 /**
@@ -118,11 +163,11 @@ export function getChatKey({ orderId = "", ticketId = "", userEmail = "" } = {})
         .trim()
         .toLowerCase()
         .replace(/[^a-z0-9]/g, "_");
-    return `shopkartCustomerChats_general_${cleanEmail}`;
+    return `shopkartCustomerChats_general_${cleanEmail || "guest"}`;
 }
 
 /**
- * Read messages for a specific chat key
+ * Read cached messages for a specific chat key
  */
 export function getChatMessages(key) {
     if (!key) return [];
@@ -136,19 +181,113 @@ export function getChatMessages(key) {
 }
 
 /**
- * Save messages to a specific chat key
+ * Save messages to local cache (kept bounded to last 200 messages per key)
  */
 export function saveChatMessages(key, messages) {
     if (!key) return;
     try {
-        localStorage.setItem(key, JSON.stringify(messages));
+        const safe = Array.isArray(messages) ? messages.slice(-200) : [];
+        localStorage.setItem(key, JSON.stringify(safe));
     } catch (err) {
         console.error("Failed to save chat messages:", err);
     }
 }
 
+function updateCachedMessageStatus(chatKey, msgId, replacementFields) {
+    const current = getChatMessages(chatKey);
+    let found = false;
+    const next = current.map((m) => {
+        if (m.id === msgId) {
+            found = true;
+            return {
+                ...m,
+                ...replacementFields,
+            };
+        }
+        return m;
+    });
+    const finalList = found ? next : mergeAndDeduplicateMessages(current, [replacementFields]);
+    saveChatMessages(chatKey, finalList);
+    const updatedMsg = finalList.find((m) => m.id === (replacementFields.id || msgId)) || replacementFields;
+    broadcastChatMessage(chatKey, updatedMsg, finalList);
+    return { updatedList: finalList, updatedMsg };
+}
+
 /**
- * Send customer message to a chat thread
+ * Helper: POST a chat message to backend with AbortController timeout and status tracking
+ */
+async function postChatMessageToBackend({ chatKey, payload, role = "customer", timeoutMs = 10000 }) {
+    const token = getRoleAuthToken(role);
+
+    if (role === "admin" && !token) {
+        return {
+            ok: false,
+            error: "Admin session missing or expired. Please sign in to the Admin Portal again.",
+            status: 401,
+        };
+    }
+
+    const attemptPost = async () => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+            const res = await fetch(`${API_BASE_URL}/api/support/chat/${encodeURIComponent(chatKey)}/messages`, {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                },
+                body: JSON.stringify(payload),
+                signal: controller.signal,
+            });
+            clearTimeout(timer);
+
+            let data = {};
+            try {
+                data = await res.json();
+            } catch {
+                data = {};
+            }
+
+            if (!res.ok) {
+                return {
+                    ok: false,
+                    status: res.status,
+                    error: data.message || `Delivery failed (HTTP ${res.status}).`,
+                };
+            }
+
+            return {
+                ok: true,
+                status: res.status,
+                chatMessage: data.chatMessage,
+                ticket: data.ticket,
+                duplicateIgnored: Boolean(data.duplicateIgnored),
+            };
+        } catch (err) {
+            clearTimeout(timer);
+            const isTimeout = err?.name === "AbortError";
+            return {
+                ok: false,
+                status: 0,
+                error: isTimeout
+                    ? "Request timed out. Please check your connection and retry."
+                    : "Network unavailable. Message not delivered.",
+            };
+        }
+    };
+
+    const firstTry = await attemptPost();
+    // Automatic short retry for transient network / 5xx hiccups using same idempotent msgId
+    if (!firstTry.ok && (firstTry.status === 0 || firstTry.status >= 502) && (typeof navigator === "undefined" || navigator.onLine)) {
+        await new Promise((r) => setTimeout(r, 800));
+        return await attemptPost();
+    }
+    return firstTry;
+}
+
+/**
+ * Send customer message to a chat thread with optimistic status + awaited deliveryPromise
  */
 export function sendCustomerMessage({
     chatKey,
@@ -166,9 +305,11 @@ export function sendCustomerMessage({
     const finalCustomerName = customerName || customer.name || "Customer";
     const finalCustomerEmail = customerEmail || customer.email || "";
 
+    const msgId = `customer-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const newMessage = {
-        id: `customer-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        id: msgId,
         sender: "customer",
+        senderName: finalCustomerName,
         message: text,
         customerName: finalCustomerName,
         customerEmail: finalCustomerEmail,
@@ -176,151 +317,240 @@ export function sendCustomerMessage({
         ticketId: ticketId || "",
         createdAt: new Date().toISOString(),
         needAdmin: Boolean(needAdmin),
+        deliveryStatus: "sending",
     };
 
     const currentMessages = getChatMessages(chatKey);
     const updatedMessages = [...currentMessages, newMessage];
     saveChatMessages(chatKey, updatedMessages);
 
-    // If customer explicitly requested human admin or message suggests admin connection
-    if (needAdmin || /\b(admin|human|agent|person|representative|executive|manager)\b/i.test(text)) {
-        createAdminSupportAlert({
-            chatKey,
-            orderId,
-            ticketId,
-            customerName: finalCustomerName,
-            customerEmail: finalCustomerEmail,
-            message: text,
-        });
-    }
-
-    // Broadcast across windows and tabs
+    // Broadcast optimistic message locally
     broadcastChatMessage(chatKey, newMessage, updatedMessages);
 
-    // Asynchronously persist to backend MongoDB with client message ID
-    try {
-        const token = localStorage.getItem("shopkartToken");
-        fetch(`${API_BASE_URL}/api/support/chat/${encodeURIComponent(chatKey)}/messages`, {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-                ...(token ? { Authorization: `Bearer ${token}` } : {}),
-            },
-            body: JSON.stringify({
-                id: newMessage.id,
-                message: text,
-                sender: "customer",
-                senderName: finalCustomerName,
-            }),
-        }).catch((err) => {
-            console.warn("Backend chat persistence fallback to local:", err.message);
-        });
-    } catch {
-        // ignore
-    }
+    const deliveryPromise = postChatMessageToBackend({
+        chatKey,
+        role: "customer",
+        payload: {
+            id: msgId,
+            message: text,
+            sender: "customer",
+            senderName: finalCustomerName,
+        },
+    }).then((result) => {
+        if (result.ok && result.chatMessage) {
+            const serverMsg = {
+                ...result.chatMessage,
+                deliveryStatus: "sent",
+                errorMessage: "",
+            };
+            updateCachedMessageStatus(chatKey, msgId, serverMsg);
+            return { ok: true, message: serverMsg, ticket: result.ticket };
+        }
+
+        const failedFields = {
+            deliveryStatus: "failed",
+            errorMessage: result.error || "Failed to send message.",
+        };
+        const { updatedMsg } = updateCachedMessageStatus(chatKey, msgId, failedFields);
+        return { ok: false, error: result.error, message: updatedMsg };
+    });
+
+    Object.defineProperty(newMessage, "deliveryPromise", {
+        value: deliveryPromise,
+        enumerable: false,
+        configurable: true,
+    });
 
     return newMessage;
 }
 
 /**
- * Send admin reply to a customer chat thread
+ * Send admin reply to a customer chat thread using strictly the Admin token
  */
 export function sendAdminMessage({
     chatKey,
     message,
-    adminName = "ShopKart Admin",
+    adminName = "ShopKart Support Executive",
 }) {
     const text = String(message || "").trim();
     if (!text || !chatKey) return null;
 
+    const msgId = `admin-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const newMessage = {
-        id: `admin-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        id: msgId,
         sender: "support",
+        senderRole: "admin",
+        senderName: adminName || "ShopKart Support Executive",
+        adminName: adminName || "ShopKart Support Executive",
         message: text,
-        adminName: adminName || "ShopKart Admin",
         createdAt: new Date().toISOString(),
+        deliveryStatus: "sending",
     };
 
     const currentMessages = getChatMessages(chatKey);
     const updatedMessages = [...currentMessages, newMessage];
     saveChatMessages(chatKey, updatedMessages);
-
-    // Add customer inbox notification
-    try {
-        addCustomerNotification({
-            type: "support",
-            title: "Support Team Reply",
-            message: text.length > 85 ? `${text.slice(0, 85)}...` : text,
-            createdAt: newMessage.createdAt,
-        });
-    } catch (err) {
-        console.warn("Could not add customer inbox notification:", err);
-    }
-
-    // Broadcast across tabs/windows
     broadcastChatMessage(chatKey, newMessage, updatedMessages);
 
-    // Play chime on receiving end
-    playChatChime("admin");
+    const deliveryPromise = postChatMessageToBackend({
+        chatKey,
+        role: "admin",
+        payload: {
+            id: msgId,
+            message: text,
+            sender: "support",
+            senderName: adminName || "ShopKart Support Executive",
+        },
+    }).then((result) => {
+        if (result.ok && result.chatMessage) {
+            const serverMsg = {
+                ...result.chatMessage,
+                deliveryStatus: "sent",
+                errorMessage: "",
+            };
+            updateCachedMessageStatus(chatKey, msgId, serverMsg);
+            return { ok: true, message: serverMsg, ticket: result.ticket };
+        }
 
-    // Asynchronously persist to backend MongoDB with client message ID
-    try {
-        const adminToken = localStorage.getItem("shopkartAdminToken") || localStorage.getItem("shopkartToken");
-        fetch(`${API_BASE_URL}/api/support/chat/${encodeURIComponent(chatKey)}/messages`, {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-                ...(adminToken ? { Authorization: `Bearer ${adminToken}` } : {}),
-            },
-            body: JSON.stringify({
-                id: newMessage.id,
-                message: text,
-                sender: "support",
-                senderName: adminName,
-            }),
-        }).catch((err) => {
-            console.warn("Backend admin reply persistence fallback:", err.message);
-        });
-    } catch {
-        // ignore
-    }
+        const failedFields = {
+            deliveryStatus: "failed",
+            errorMessage: result.error || "Failed to deliver reply.",
+        };
+        const { updatedMsg } = updateCachedMessageStatus(chatKey, msgId, failedFields);
+        return { ok: false, error: result.error, message: updatedMsg };
+    });
+
+    Object.defineProperty(newMessage, "deliveryPromise", {
+        value: deliveryPromise,
+        enumerable: false,
+        configurable: true,
+    });
 
     return newMessage;
 }
 
 /**
- * Merge and deduplicate messages from local storage and backend MongoDB
+ * Retry sending a failed message with the same clientMsgId (idempotent in MongoDB)
+ */
+export async function retrySupportMessage({ chatKey, messageObj, role = "customer" }) {
+    if (!chatKey || !messageObj?.id || !messageObj?.message) {
+        return { ok: false, error: "Invalid message to retry." };
+    }
+
+    updateCachedMessageStatus(chatKey, messageObj.id, {
+        deliveryStatus: "sending",
+        errorMessage: "",
+    });
+
+    const sender = role === "admin" ? "support" : messageObj.sender || "customer";
+    const senderName =
+        role === "admin"
+            ? messageObj.adminName || messageObj.senderName || "ShopKart Support Executive"
+            : messageObj.senderName || messageObj.customerName || "Customer";
+
+    const result = await postChatMessageToBackend({
+        chatKey,
+        role,
+        payload: {
+            id: messageObj.id,
+            message: messageObj.message,
+            sender,
+            senderName,
+        },
+    });
+
+    if (result.ok && result.chatMessage) {
+        const serverMsg = {
+            ...result.chatMessage,
+            deliveryStatus: "sent",
+            errorMessage: "",
+        };
+        updateCachedMessageStatus(chatKey, messageObj.id, serverMsg);
+        return { ok: true, message: serverMsg, ticket: result.ticket };
+    }
+
+    const { updatedMsg } = updateCachedMessageStatus(chatKey, messageObj.id, {
+        deliveryStatus: "failed",
+        errorMessage: result.error || "Retry failed.",
+    });
+    return { ok: false, error: result.error, message: updatedMsg };
+}
+
+const activeFlushes = new Set();
+
+/**
+ * Automatically retry all locally failed messages in chronological order when connection restores
+ */
+export async function flushPendingMessages(chatKey, role = "customer") {
+    if (!chatKey || activeFlushes.has(chatKey)) return { retried: 0, sent: 0 };
+    if (typeof navigator !== "undefined" && !navigator.onLine) return { retried: 0, sent: 0 };
+
+    const pending = getChatMessages(chatKey).filter((m) => m.deliveryStatus === "failed" && m.message);
+    if (pending.length === 0) return { retried: 0, sent: 0 };
+
+    activeFlushes.add(chatKey);
+    let sentCount = 0;
+    try {
+        for (const msg of pending) {
+            if (role === "admin" && msg.sender !== "support" && msg.sender !== "system") continue;
+            if (role === "customer" && msg.sender !== "customer" && msg.sender !== "system") continue;
+            const res = await retrySupportMessage({ chatKey, messageObj: msg, role });
+            if (res.ok) {
+                sentCount++;
+            } else if (res.status === 0) {
+                break; // Backend still unreachable
+            }
+        }
+    } finally {
+        activeFlushes.delete(chatKey);
+    }
+    return { retried: pending.length, sent: sentCount };
+}
+
+/**
+ * Merge and deduplicate messages from local cache and backend MongoDB
  */
 export function mergeAndDeduplicateMessages(local = [], remote = []) {
-    const list = [...(Array.isArray(local) ? local : []), ...(Array.isArray(remote) ? remote : [])];
     const map = new Map();
     const seenContent = new Map();
 
-    list.forEach((m) => {
+    // Process remote first so authoritative DB records win on ID/timestamp collisions
+    const combined = [...(Array.isArray(remote) ? remote : []), ...(Array.isArray(local) ? local : [])];
+
+    combined.forEach((m) => {
         if (!m || (!m.message && !m.text)) return;
         const msgText = String(m.message || m.text || "").trim();
         const sender = m.sender || "customer";
         const id = String(m.id || m._id || "");
         const time = new Date(m.createdAt || m.timestamp || Date.now()).getTime();
 
-        const contentKey = `${sender}::${msgText}`;
-        const prevTime = seenContent.get(contentKey);
-
-        // If duplicate message within 8-second window, prefer the backend message ID
-        if (prevTime && Math.abs(time - prevTime) < 8000 && !id.startsWith("msg-")) {
-            return;
-        }
-
         const normalized = {
             ...m,
-            id: id || `${contentKey}::${time}`,
+            id: id || `${sender}::${msgText}::${time}`,
             message: msgText,
             text: msgText,
             createdAt: m.createdAt || m.timestamp || new Date().toISOString(),
+            deliveryStatus: m.deliveryStatus || "sent",
         };
 
+        if (map.has(normalized.id)) {
+            const existing = map.get(normalized.id);
+            // Prefer sent/server copy over optimistic sending/failed copy
+            if (existing.deliveryStatus === "sent" && normalized.deliveryStatus !== "sent") {
+                return;
+            }
+            map.set(normalized.id, { ...existing, ...normalized });
+            return;
+        }
+
+        const contentKey = `${sender}::${msgText}`;
+        const prev = seenContent.get(contentKey);
+        if (prev && Math.abs(time - prev.time) < 8000) {
+            return;
+        }
+
         map.set(normalized.id, normalized);
-        seenContent.set(contentKey, time);
+        seenContent.set(contentKey, { time, id: normalized.id });
     });
 
     return Array.from(map.values()).sort(
@@ -328,17 +558,313 @@ export function mergeAndDeduplicateMessages(local = [], remote = []) {
     );
 }
 
-// Map tracking active polling intervals by chatKey
-const activePollers = new Map();
+/**
+ * Fetch paginated or incremental chat history from MongoDB
+ */
+export async function fetchChatHistory(chatKey, { role = "customer", limit = 50, before = "", since = "" } = {}) {
+    if (!chatKey) {
+        return { ok: false, messages: [], hasMore: false, totalMessages: 0, ticket: null };
+    }
+
+    const token = getRoleAuthToken(role);
+    const params = new URLSearchParams();
+    if (limit) params.set("limit", String(limit));
+    if (before) params.set("before", String(before));
+    if (since) params.set("since", String(since));
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+
+    try {
+        const res = await fetch(
+            `${API_BASE_URL}/api/support/chat/${encodeURIComponent(chatKey)}?${params.toString()}`,
+            {
+                headers: token ? { Authorization: `Bearer ${token}` } : {},
+                signal: controller.signal,
+            }
+        );
+        clearTimeout(timer);
+
+        let data = {};
+        try {
+            data = await res.json();
+        } catch {
+            data = {};
+        }
+
+        if (!res.ok) {
+            return {
+                ok: false,
+                status: res.status,
+                error: data.message || `Failed to load chat (${res.status})`,
+                messages: getChatMessages(chatKey),
+                hasMore: false,
+                totalMessages: 0,
+                ticket: null,
+            };
+        }
+
+        const remoteMsgs = Array.isArray(data.messages) ? data.messages : [];
+        if (!before) {
+            const localMsgs = getChatMessages(chatKey);
+            const merged = since
+                ? mergeAndDeduplicateMessages(localMsgs, remoteMsgs)
+                : mergeAndDeduplicateMessages(
+                      localMsgs.filter((m) => m.deliveryStatus === "failed" || m.deliveryStatus === "sending"),
+                      remoteMsgs
+                  );
+            saveChatMessages(chatKey, merged);
+            return {
+                ok: true,
+                messages: merged,
+                hasMore: Boolean(data.hasMore),
+                totalMessages: data.totalMessages || merged.length,
+                ticket: data.ticket || null,
+                ticketId: data.ticketId || "",
+                status: data.status || "Open",
+                unreadCountCustomer: data.unreadCountCustomer || 0,
+                unreadCountAdmin: data.unreadCountAdmin || 0,
+            };
+        }
+
+        // Loading older messages (?before=...): merge and persist with existing state
+        const localMsgs = getChatMessages(chatKey);
+        const mergedOlder = mergeAndDeduplicateMessages(localMsgs, remoteMsgs);
+        saveChatMessages(chatKey, mergedOlder);
+        return {
+            ok: true,
+            messages: mergedOlder,
+            olderMessages: remoteMsgs,
+            hasMore: Boolean(data.hasMore),
+            totalMessages: data.totalMessages || mergedOlder.length,
+            ticket: data.ticket || null,
+        };
+    } catch (err) {
+        clearTimeout(timer);
+        return {
+            ok: false,
+            error: err?.name === "AbortError" ? "Chat loading timed out." : "Unable to reach support server.",
+            messages: getChatMessages(chatKey),
+            hasMore: false,
+            totalMessages: 0,
+            ticket: null,
+        };
+    }
+}
 
 /**
- * Start lightweight polling for an active chat conversation (2.5s interval)
- * Respects in-flight locking and gracefully handles network drops
+ * Mark a chat or ticket as read on the backend
  */
-export function startChatPolling(chatKey, onUpdate, interval = 2500) {
-    if (!chatKey || typeof onUpdate !== "function") return () => {};
+export async function markChatAsRead({ chatKey = "", ticketId = "", role = "customer" }) {
+    const token = getRoleAuthToken(role);
+    if (!token || (!chatKey && !ticketId)) return false;
 
-    // Stop existing poller for this chatKey if any
+    try {
+        const url = chatKey
+            ? `${API_BASE_URL}/api/support/chat/${encodeURIComponent(chatKey)}/read`
+            : `${API_BASE_URL}/api/support/tickets/${encodeURIComponent(ticketId)}/read`;
+
+        const res = await fetch(url, {
+            method: "PATCH",
+            headers: { Authorization: `Bearer ${token}` },
+        });
+        return res.ok;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Update support ticket status in MongoDB
+ */
+export async function updateSupportTicketStatus({ ticketId = "", chatKey = "", status, role = "admin" }) {
+    const identifier = ticketId || chatKey;
+    const token = getRoleAuthToken(role);
+    if (!identifier || !status || !token) {
+        return { ok: false, error: "Authentication or ticket identifier missing." };
+    }
+
+    try {
+        const res = await fetch(`${API_BASE_URL}/api/support/tickets/${encodeURIComponent(identifier)}/status`, {
+            method: "PATCH",
+            headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ status }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            return { ok: false, error: data.message || "Unable to update status." };
+        }
+        return { ok: true, ticket: data.ticket };
+    } catch {
+        return { ok: false, error: "Network error updating ticket status." };
+    }
+}
+
+/**
+ * Subscribe to real-time Socket.IO events for a specific chatKey,
+ * with automatic incremental sync on reconnect and offline fallback polling ONLY if socket is disconnected.
+ */
+export function subscribeToRealtimeChat(
+    chatKey,
+    {
+        role = "customer",
+        onMessagesUpdated,
+        onTicketUpdated,
+        onMessagesRead,
+        onTyping,
+        onJoinError,
+    } = {}
+) {
+    if (!chatKey) return () => {};
+
+    const socket = getSupportSocket(role);
+    const leaveRoom = joinChatRoom(chatKey, role, onJoinError);
+
+    const handleSocketMessage = (payload) => {
+        if (!payload || payload.chatKey !== chatKey || !payload.chatMessage) return;
+        const incoming = { ...payload.chatMessage, deliveryStatus: "sent" };
+        const current = getChatMessages(chatKey);
+        const merged = mergeAndDeduplicateMessages(current, [incoming]);
+        saveChatMessages(chatKey, merged);
+        broadcastChatMessage(chatKey, incoming, merged);
+        if (typeof onMessagesUpdated === "function") {
+            onMessagesUpdated(merged, incoming, payload.ticket);
+        }
+    };
+
+    const handleSocketTicketUpdated = (payload) => {
+        if (!payload || (payload.chatKey !== chatKey && payload.ticket?.chatKey !== chatKey)) return;
+        if (typeof onTicketUpdated === "function") {
+            onTicketUpdated(payload.ticket);
+        }
+    };
+
+    const handleSocketRead = (payload) => {
+        if (!payload || payload.chatKey !== chatKey) return;
+        if (typeof onMessagesRead === "function") {
+            onMessagesRead(payload);
+        }
+    };
+
+    const handleSocketTyping = (payload) => {
+        if (!payload || payload.chatKey !== chatKey) return;
+        if (typeof onTyping === "function") {
+            onTyping(payload);
+        }
+    };
+
+    let hasConnectedOnce = socket.connected;
+    const handleReconnectSync = async () => {
+        // Flush any queued failed messages first so server history includes them cleanly
+        await flushPendingMessages(chatKey, role);
+        if (!hasConnectedOnce) {
+            hasConnectedOnce = true;
+            return;
+        }
+        const current = getChatMessages(chatKey);
+        const lastSent = [...current].reverse().find((m) => m.deliveryStatus === "sent");
+        const since = lastSent?.createdAt || "";
+        const res = await fetchChatHistory(chatKey, { role, since });
+        if (res.ok && typeof onMessagesUpdated === "function") {
+            onMessagesUpdated(res.messages, null, res.ticket);
+        }
+    };
+
+    const handleOnlineFlush = () => {
+        flushPendingMessages(chatKey, role).then((flushRes) => {
+            if (flushRes.sent > 0 && typeof onMessagesUpdated === "function") {
+                onMessagesUpdated(getChatMessages(chatKey), null, null);
+            }
+        });
+    };
+
+    socket.on("support:message", handleSocketMessage);
+    socket.on("support:ticket-updated", handleSocketTicketUpdated);
+    socket.on("support:messages-read", handleSocketRead);
+    socket.on("support:typing", handleSocketTyping);
+    socket.on("connect", handleReconnectSync);
+    window.addEventListener("online", handleOnlineFlush);
+
+    // Lightweight fallback poll ONLY when Socket.IO is disconnected
+    const fallbackTimer = setInterval(async () => {
+        if (socket.connected) return;
+        const current = getChatMessages(chatKey);
+        const lastSent = [...current].reverse().find((m) => m.deliveryStatus === "sent");
+        const res = await fetchChatHistory(chatKey, {
+            role,
+            since: lastSent?.createdAt || "",
+        });
+        if (res.ok) {
+            await flushPendingMessages(chatKey, role);
+            if (typeof onMessagesUpdated === "function") {
+                onMessagesUpdated(getChatMessages(chatKey), null, res.ticket);
+            }
+        }
+    }, 6000);
+
+    return () => {
+        clearInterval(fallbackTimer);
+        if (typeof leaveRoom === "function") leaveRoom();
+        socket.off("support:message", handleSocketMessage);
+        socket.off("support:ticket-updated", handleSocketTicketUpdated);
+        socket.off("support:messages-read", handleSocketRead);
+        socket.off("support:typing", handleSocketTyping);
+        socket.off("connect", handleReconnectSync);
+        window.removeEventListener("online", handleOnlineFlush);
+    };
+}
+
+/**
+ * Subscribe to Admin Support queue real-time events
+ */
+export function subscribeToAdminSupportQueue({ onTicketCreated, onMessage, onTicketUpdated, onMessagesRead } = {}) {
+    const socket = getSupportSocket("admin");
+
+    const handleCreated = (payload) => {
+        if (typeof onTicketCreated === "function" && payload?.ticket) {
+            onTicketCreated(payload.ticket);
+        }
+    };
+
+    const handleMsg = (payload) => {
+        if (typeof onMessage === "function" && payload) {
+            onMessage(payload);
+        }
+    };
+
+    const handleUpdated = (payload) => {
+        if (typeof onTicketUpdated === "function" && payload?.ticket) {
+            onTicketUpdated(payload.ticket);
+        }
+    };
+
+    const handleRead = (payload) => {
+        if (typeof onMessagesRead === "function" && payload) {
+            onMessagesRead(payload);
+        }
+    };
+
+    socket.on("support:ticket-created", handleCreated);
+    socket.on("support:message", handleMsg);
+    socket.on("support:ticket-updated", handleUpdated);
+    socket.on("support:messages-read", handleRead);
+
+    return () => {
+        socket.off("support:ticket-created", handleCreated);
+        socket.off("support:message", handleMsg);
+        socket.off("support:ticket-updated", handleUpdated);
+        socket.off("support:messages-read", handleRead);
+    };
+}
+
+// Legacy polling compatibility map (kept lightweight and non-duplicative)
+const activePollers = new Map();
+
+export function startChatPolling(chatKey, onUpdate, interval = 8000, role = "customer") {
+    if (!chatKey || typeof onUpdate !== "function") return () => {};
     stopChatPolling(chatKey);
 
     let inFlight = false;
@@ -346,42 +872,27 @@ export function startChatPolling(chatKey, onUpdate, interval = 2500) {
 
     const poll = async () => {
         if (isStopped || inFlight) return;
+        const socket = getSupportSocket(role);
+        if (socket.connected) return; // Skip redundant HTTP polling while WebSocket is live
         inFlight = true;
-
         try {
-            const token = localStorage.getItem("shopkartToken") || localStorage.getItem("shopkartAdminToken");
-            const res = await fetch(`${API_BASE_URL}/api/support/chat/${encodeURIComponent(chatKey)}`, {
-                headers: token ? { Authorization: `Bearer ${token}` } : {},
+            const current = getChatMessages(chatKey);
+            const lastSent = [...current].reverse().find((m) => m.deliveryStatus === "sent");
+            const res = await fetchChatHistory(chatKey, {
+                role,
+                since: lastSent?.createdAt || "",
             });
-
-            if (res.ok && !isStopped) {
-                const data = await res.json();
-                if (data && Array.isArray(data.messages)) {
-                    const localMsgs = getChatMessages(chatKey);
-                    const merged = mergeAndDeduplicateMessages(localMsgs, data.messages);
-
-                    // Check if new messages arrived
-                    if (merged.length !== localMsgs.length || JSON.stringify(merged) !== JSON.stringify(localMsgs)) {
-                        saveChatMessages(chatKey, merged);
-                        const latest = merged[merged.length - 1];
-                        onUpdate(merged, latest);
-
-                        // Broadcast to other tabs as well
-                        broadcastChatMessage(chatKey, latest, merged);
-                    }
-                }
+            if (res.ok && !isStopped && res.messages.length !== current.length) {
+                const latest = res.messages[res.messages.length - 1];
+                onUpdate(res.messages, latest);
             }
         } catch {
-            // Gracefully ignore temporary network failures
+            // ignore temporary network issues
         } finally {
             inFlight = false;
         }
     };
 
-    // Initial check immediately
-    poll();
-
-    // Periodic poll
     const timerId = setInterval(poll, interval);
     activePollers.set(chatKey, {
         timerId,
@@ -397,9 +908,6 @@ export function startChatPolling(chatKey, onUpdate, interval = 2500) {
     };
 }
 
-/**
- * Stop polling for a specific chatKey
- */
 export function stopChatPolling(chatKey) {
     if (!chatKey) return;
     const poller = activePollers.get(chatKey);
@@ -413,10 +921,7 @@ export function stopChatPolling(chatKey) {
     }
 }
 
-/**
- * Start background polling for Admin ticket queue to detect new customer inquiries (3.5s interval)
- */
-export function startAdminQueuePolling(onUpdate, interval = 3500) {
+export function startAdminQueuePolling(onUpdate, interval = 10000) {
     if (typeof onUpdate !== "function") return () => {};
 
     let inFlight = false;
@@ -424,12 +929,15 @@ export function startAdminQueuePolling(onUpdate, interval = 3500) {
 
     const pollQueue = async () => {
         if (isStopped || inFlight) return;
-        const adminToken = localStorage.getItem("shopkartAdminToken") || localStorage.getItem("shopkartToken");
+        const socket = getSupportSocket("admin");
+        if (socket.connected) return; // Real-time Socket.IO handles updates while connected
+
+        const adminToken = getRoleAuthToken("admin");
         if (!adminToken) return;
 
         inFlight = true;
         try {
-            const res = await fetch(`${API_BASE_URL}/api/support/tickets`, {
+            const res = await fetch(`${API_BASE_URL}/api/support/tickets?limit=100`, {
                 headers: { Authorization: `Bearer ${adminToken}` },
             });
             if (res.ok && !isStopped) {
@@ -439,14 +947,13 @@ export function startAdminQueuePolling(onUpdate, interval = 3500) {
                 }
             }
         } catch {
-            // Gracefully ignore network blips
+            // ignore
         } finally {
             inFlight = false;
         }
     };
 
     const timer = setInterval(pollQueue, interval);
-
     return () => {
         isStopped = true;
         clearInterval(timer);
@@ -454,16 +961,26 @@ export function startAdminQueuePolling(onUpdate, interval = 3500) {
 }
 
 /**
- * Fetch tickets from backend MongoDB with fallback
+ * Fetch tickets from backend MongoDB using role-scoped token
  */
-export async function fetchBackendTickets() {
-    const token = localStorage.getItem("shopkartToken") || localStorage.getItem("shopkartAdminToken");
+export async function fetchBackendTickets({ role = "customer", status = "all", search = "", limit = 100 } = {}) {
+    const token = getRoleAuthToken(role);
     if (!token) return [];
 
+    const params = new URLSearchParams();
+    if (limit) params.set("limit", String(limit));
+    if (status && status !== "all") params.set("status", status);
+    if (search) params.set("search", search);
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+
     try {
-        const res = await fetch(`${API_BASE_URL}/api/support/tickets`, {
+        const res = await fetch(`${API_BASE_URL}/api/support/tickets?${params.toString()}`, {
             headers: { Authorization: `Bearer ${token}` },
+            signal: controller.signal,
         });
+        clearTimeout(timer);
         if (res.ok) {
             const data = await res.json();
             if (Array.isArray(data.tickets)) {
@@ -471,7 +988,8 @@ export async function fetchBackendTickets() {
             }
         }
     } catch (err) {
-        console.warn("Fetch backend tickets failed, using local cache:", err.message);
+        clearTimeout(timer);
+        console.warn("Fetch backend tickets failed:", err.message);
     }
     return [];
 }
@@ -480,7 +998,7 @@ export async function fetchBackendTickets() {
  * Create a support ticket on backend MongoDB
  */
 export async function createBackendTicket(ticketData) {
-    const token = localStorage.getItem("shopkartToken");
+    const token = getRoleAuthToken("customer");
     if (!token) {
         throw new Error("Please log in to submit a support ticket.");
     }
@@ -505,62 +1023,154 @@ export async function createBackendTicket(ticketData) {
 /**
  * Sync chat messages from backend MongoDB
  */
-export async function syncBackendChat(chatKey) {
-    if (!chatKey) return [];
-    try {
-        const token = localStorage.getItem("shopkartToken") || localStorage.getItem("shopkartAdminToken");
-        const res = await fetch(`${API_BASE_URL}/api/support/chat/${encodeURIComponent(chatKey)}`, {
-            headers: token ? { Authorization: `Bearer ${token}` } : {},
-        });
-        if (res.ok) {
-            const data = await res.json();
-            if (Array.isArray(data.messages) && data.messages.length > 0) {
-                const local = getChatMessages(chatKey);
-                const merged = mergeAndDeduplicateMessages(local, data.messages);
-                saveChatMessages(chatKey, merged);
-                return merged;
-            }
-        }
-    } catch (err) {
-        console.warn("Backend chat sync fallback:", err.message);
-    }
-    return getChatMessages(chatKey);
+export async function syncBackendChat(chatKey, role = "customer") {
+    const res = await fetchChatHistory(chatKey, { role, limit: 50 });
+    return res.messages;
 }
 
+/**
+ * Request AI reply from backend (with fast timeout and local fallback)
+ */
+export async function requestShopKartAiReply({
+    chatKey,
+    message,
+    orderId = "",
+    order = null,
+    requestMsgId = "",
+}) {
+    const text = String(message || "").trim();
+    if (!chatKey || !text) return null;
+
+    const token = getRoleAuthToken("customer");
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+
+    try {
+        const res = await fetch(`${API_BASE_URL}/api/support/chat/${encodeURIComponent(chatKey)}/ai`, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            },
+            body: JSON.stringify({
+                message: text,
+                orderId: orderId || "",
+                requestMsgId: requestMsgId || "",
+            }),
+            signal: controller.signal,
+        });
+        clearTimeout(timer);
+
+        if (res.ok) {
+            const data = await res.json();
+            if (data?.chatMessage) {
+                const serverAiMsg = {
+                    ...data.chatMessage,
+                    deliveryStatus: "sent",
+                    connectAdmin: Boolean(data.connectAdmin || data.chatMessage.connectAdmin),
+                };
+                const merged = mergeAndDeduplicateMessages(getChatMessages(chatKey), [serverAiMsg]);
+                saveChatMessages(chatKey, merged);
+                broadcastChatMessage(chatKey, serverAiMsg, merged);
+                return {
+                    ok: true,
+                    chatMessage: serverAiMsg,
+                    connectAdmin: Boolean(data.connectAdmin),
+                };
+            }
+        }
+    } catch {
+        clearTimeout(timer);
+    }
+
+    // Resilient fallback if backend AI endpoint times out or offline
+    const fallbackEval = getShopKartAiReply(text, { order, orderId });
+    const fallbackMsg = sendSystemOrAiMessage({
+        chatKey,
+        message: fallbackEval.message,
+        sender: "ai",
+        persist: false,
+        extra: {
+            id: requestMsgId ? `ai-for-${requestMsgId}` : undefined,
+            connectAdmin: Boolean(fallbackEval.connectAdmin),
+            isOfflineFallback: true,
+        },
+    });
+    return {
+        ok: false,
+        chatMessage: fallbackMsg,
+        connectAdmin: Boolean(fallbackEval.connectAdmin),
+    };
+}
 
 /**
- * Send AI or system message
+ * Send AI or system message (persists to MongoDB by default when persist !== false)
  */
 export function sendSystemOrAiMessage({
     chatKey,
     message,
     sender = "ai",
+    role = "customer",
+    persist = true,
     extra = {},
 }) {
     if (!message || !chatKey) return null;
 
+    const msgId = extra.id || `${sender}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const newMessage = {
-        id: `${sender}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        id: msgId,
         sender,
         message,
         createdAt: new Date().toISOString(),
+        deliveryStatus: persist ? "sending" : "sent",
         ...extra,
     };
 
     const currentMessages = getChatMessages(chatKey);
-    const updatedMessages = [...currentMessages, newMessage];
+    const updatedMessages = mergeAndDeduplicateMessages(currentMessages, [newMessage]);
     saveChatMessages(chatKey, updatedMessages);
-
     broadcastChatMessage(chatKey, newMessage, updatedMessages);
+
+    if (persist) {
+        const deliveryPromise = postChatMessageToBackend({
+            chatKey,
+            role,
+            payload: {
+                id: msgId,
+                message,
+                sender,
+                senderName: sender === "ai" ? "ShopKart Assistant" : "ShopKart System",
+                connectAdmin: Boolean(extra.connectAdmin),
+            },
+        }).then((result) => {
+            if (result.ok && result.chatMessage) {
+                updateCachedMessageStatus(chatKey, msgId, {
+                    ...result.chatMessage,
+                    deliveryStatus: "sent",
+                });
+                return { ok: true, chatMessage: result.chatMessage, ticket: result.ticket };
+            }
+            updateCachedMessageStatus(chatKey, msgId, {
+                deliveryStatus: "failed",
+                errorMessage: result.error || "Failed to deliver message.",
+            });
+            return { ok: false, error: result.error || "Failed to deliver message." };
+        });
+
+        Object.defineProperty(newMessage, "deliveryPromise", {
+            value: deliveryPromise,
+            enumerable: false,
+            configurable: true,
+        });
+    }
 
     return newMessage;
 }
 
 /**
- * Broadcast chat update to all tabs and listeners
+ * Broadcast chat update to all tabs and listeners in same browser
  */
 function broadcastChatMessage(key, message, allMessages) {
-    // 1. Dispatch custom event in current window
     try {
         window.dispatchEvent(
             new CustomEvent("shopkartSupportChatUpdated", {
@@ -575,7 +1185,6 @@ function broadcastChatMessage(key, message, allMessages) {
         // ignore
     }
 
-    // 2. BroadcastChannel to other tabs
     try {
         if (broadcastChannel) {
             broadcastChannel.postMessage({
@@ -592,7 +1201,7 @@ function broadcastChatMessage(key, message, allMessages) {
 }
 
 /**
- * Create or update admin support queue requests & notifications
+ * Create or update admin support queue alerts (localStorage event + account-isolated cache)
  */
 export function createAdminSupportAlert({
     chatKey,
@@ -605,11 +1214,10 @@ export function createAdminSupportAlert({
     const finalCustomer = customerName || "Customer";
     const finalOrderId = orderId === "general" ? "" : orderId;
 
-    // 1. Update shopkartSupportRequests (read by AdminNotifications support tab)
+    // Update account-isolated support requests cache
     try {
-        const requests = JSON.parse(
-            localStorage.getItem("shopkartSupportRequests") || "[]"
-        );
+        const storageKey = getSupportRequestsStorageKey();
+        const requests = JSON.parse(localStorage.getItem(storageKey) || "[]");
         const existingIdx = requests.findIndex(
             (r) =>
                 (r.chatKey && r.chatKey === chatKey) ||
@@ -635,77 +1243,16 @@ export function createAdminSupportAlert({
                 ...requests[existingIdx],
                 ...newRequest,
                 id: requests[existingIdx].id || newRequest.id,
-                message: message || requests[existingIdx].message,
-                status: "Waiting for Admin",
-                adminRead: false,
             };
         } else {
             requests.unshift(newRequest);
         }
 
-        localStorage.setItem(
-            "shopkartSupportRequests",
-            JSON.stringify(requests.slice(0, 100))
-        );
-    } catch (err) {
-        console.error("Error updating shopkartSupportRequests:", err);
-    }
-
-    // 2. Also update shopkartAdminSupportRequests (OrderTracking legacy key)
-    try {
-        const legacyRequests = JSON.parse(
-            localStorage.getItem("shopkartAdminSupportRequests") || "[]"
-        );
-        const exists = legacyRequests.some(
-            (r) => String(r.orderId) === String(finalOrderId) && r.status === "Waiting for Admin"
-        );
-        if (!exists) {
-            legacyRequests.unshift({
-                id: `SUP-${Date.now()}`,
-                orderId: finalOrderId || "General",
-                customerName: finalCustomer,
-                customerEmail,
-                message,
-                status: "Waiting for Admin",
-                createdAt: new Date().toISOString(),
-            });
-            localStorage.setItem(
-                "shopkartAdminSupportRequests",
-                JSON.stringify(legacyRequests.slice(0, 100))
-            );
-        }
+        localStorage.setItem(storageKey, JSON.stringify(requests.slice(0, 100)));
     } catch {
         // ignore
     }
 
-    // 3. Add to admin notifications list (shopkartNotifications)
-    try {
-        const notifs = JSON.parse(
-            localStorage.getItem("shopkartNotifications") || "[]"
-        );
-        const notifId = `notif-chat-${Date.now()}`;
-        notifs.unshift({
-            id: notifId,
-            type: "support",
-            title: `Live Support Request: ${finalCustomer}`,
-            message: message.length > 90 ? `${message.slice(0, 90)}...` : message,
-            customerName: finalCustomer,
-            customerEmail,
-            orderId: finalOrderId,
-            chatKey,
-            createdAt: new Date().toISOString(),
-            read: false,
-        });
-
-        localStorage.setItem(
-            "shopkartNotifications",
-            JSON.stringify(notifs.slice(0, 100))
-        );
-    } catch {
-        // ignore
-    }
-
-    // Dispatch global events for real-time admin response
     try {
         window.dispatchEvent(new Event("shopkart-support-requests-updated"));
         window.dispatchEvent(new Event("shopkart-support-request-created"));
@@ -730,7 +1277,7 @@ export function createAdminSupportAlert({
 }
 
 /**
- * Subscribe to real-time chat updates for a specific key
+ * Subscribe to real-time local/cross-tab chat updates for a specific key
  */
 export function subscribeToChat(chatKey, onUpdate) {
     if (!chatKey || typeof onUpdate !== "function") {
@@ -753,8 +1300,9 @@ export function subscribeToChat(chatKey, onUpdate) {
 
     const handleBroadcastMessage = (event) => {
         if (event.data && event.data.type === "CHAT_MESSAGE" && event.data.key === chatKey) {
-            const updated = getChatMessages(chatKey);
-            onUpdate(updated, event.data.message);
+            const merged = mergeAndDeduplicateMessages(getChatMessages(chatKey), event.data.messages || []);
+            saveChatMessages(chatKey, merged);
+            onUpdate(merged, event.data.message);
         }
     };
 
@@ -775,7 +1323,7 @@ export function subscribeToChat(chatKey, onUpdate) {
 }
 
 /**
- * Subscribe to all chat updates (used by Admin Dashboard and notification badges)
+ * Subscribe to all local chat updates
  */
 export function subscribeToAllChats(onUpdate) {
     if (typeof onUpdate !== "function") {
@@ -822,14 +1370,13 @@ export function subscribeToAllChats(onUpdate) {
 }
 
 /**
- * Intelligent ShopKart AI reply generator
+ * Offline / client-side ShopKart AI reply fallback generator
  */
 export function getShopKartAiReply(messageText, context = {}) {
     const text = String(messageText || "").toLowerCase().trim();
     const order = context.order || null;
     const orderId = context.orderId || order?.orderId || "";
 
-    // 1. Human / Admin request
     if (
         /\b(admin|human|agent|person|representative|executive|customer service|support executive|support agent|real person|manager)\b/.test(
             text
@@ -842,7 +1389,6 @@ export function getShopKartAiReply(messageText, context = {}) {
         };
     }
 
-    // 2. Order Tracking / Location
     if (text.includes("where") || text.includes("track") || text.includes("status")) {
         if (order) {
             const status = order.status || order.orderStatus || "Processing";
@@ -857,10 +1403,9 @@ export function getShopKartAiReply(messageText, context = {}) {
         };
     }
 
-    // 3. Delivery date / Expected arrival
     if (text.includes("when") || text.includes("deliver") || text.includes("arrive") || text.includes("time")) {
         if (order) {
-            const est = order.estimatedDelivery || order.expectedDelivery || "within 2-4 business days";
+            const est = order.expectedDeliveryDate || order.estimatedDelivery || order.expectedDelivery || "within 2-4 business days";
             return {
                 message: `Expected delivery for Order #${orderId} is ${est}. Our courier partner will deliver to your saved address.`,
             };
@@ -871,24 +1416,22 @@ export function getShopKartAiReply(messageText, context = {}) {
         };
     }
 
-    // 4. Cancellation
     if (text.includes("cancel")) {
         if (order) {
-            const status = String(order.status || "").toLowerCase();
-            const canCancel = ["placed", "confirmed", "processing"].includes(status);
+            const status = String(order.orderStatus || order.status || "").toLowerCase();
+            const canCancel = ["order placed", "placed", "confirmed", "processing", "packed"].includes(status);
             return {
                 message: canCancel
-                    ? `You can cancel Order #${orderId} directly from the Order Details / Tracking page under 'Quick Actions → Cancel Order'.`
+                    ? `You can cancel Order #${orderId} directly from the Order Details / Tracking page under 'Quick Actions -> Cancel Order'.`
                     : `Order #${orderId} has already been dispatched. You can refuse delivery at your doorstep or initiate an easy return once delivered.`,
             };
         }
         return {
             message:
-                "Orders can be cancelled before they leave the main distribution hub. Open your order in Account → Orders to view cancellation options.",
+                "Orders can be cancelled before they leave the main distribution hub. Open your order in Account -> Orders to view cancellation options.",
         };
     }
 
-    // 5. Return & Replacement
     if (text.includes("return") || text.includes("replace") || text.includes("replacement")) {
         return {
             message:
@@ -896,7 +1439,6 @@ export function getShopKartAiReply(messageText, context = {}) {
         };
     }
 
-    // 6. Refund
     if (text.includes("refund")) {
         return {
             message:
@@ -904,7 +1446,6 @@ export function getShopKartAiReply(messageText, context = {}) {
         };
     }
 
-    // 7. Payment / COD / Invoice
     if (text.includes("pay") || text.includes("payment") || text.includes("cod") || text.includes("upi")) {
         return {
             message:
@@ -915,11 +1456,10 @@ export function getShopKartAiReply(messageText, context = {}) {
     if (text.includes("invoice") || text.includes("bill") || text.includes("receipt")) {
         return {
             message:
-                "You can download your official GST invoice in PDF format anytime from your Order Tracking page under 'Quick Actions → Download Invoice'.",
+                "You can download your official GST invoice in PDF format anytime from your Order Tracking page under 'Quick Actions -> Download Invoice'.",
         };
     }
 
-    // 8. Greeting
     if (/^(hi|hello|hey|greetings|good morning|good evening)/i.test(text)) {
         return {
             message:
@@ -927,7 +1467,6 @@ export function getShopKartAiReply(messageText, context = {}) {
         };
     }
 
-    // 9. Default Fallback
     return {
         message:
             "Thank you for contacting ShopKart Customer Support! I can assist with order tracking, cancellations, returns, refunds, payments, and invoices. Would you like to connect with a live Admin?",
@@ -953,7 +1492,6 @@ export function getCustomerChatThreads(customer = {}) {
 
     const threadsMap = new Map();
 
-    // 1. Primary general live chat thread
     const generalKey = `shopkartCustomerChats_general_${cleanEmail || "guest"}`;
     const generalMessages = getChatMessages(generalKey);
     threadsMap.set(generalKey, {
@@ -967,7 +1505,6 @@ export function getCustomerChatThreads(customer = {}) {
         unreadCount: generalMessages.filter((m) => m.sender === "customer").length,
     });
 
-    // 2. Scan localStorage for any existing order chats or ticket chats belonging to this customer
     try {
         if (typeof window !== "undefined" && window.localStorage) {
             for (let i = 0; i < localStorage.length; i++) {
@@ -1028,7 +1565,6 @@ export function getCustomerChatThreads(customer = {}) {
         // ignore
     }
 
-    // 3. Ensure order threads exist for any known orders
     orderIds.forEach((orderId) => {
         const orderKey = `shopkartCustomerChats_${orderId}`;
         if (!threadsMap.has(orderKey)) {
@@ -1049,10 +1585,9 @@ export function getCustomerChatThreads(customer = {}) {
     return Array.from(threadsMap.values());
 }
 
-/**
- * Get total chat message count from a customer across all threads
- */
 export function getCustomerChatCount(customer = {}) {
     const threads = getCustomerChatThreads(customer);
     return threads.reduce((total, thread) => total + (thread.messages?.length || 0), 0);
 }
+
+export { emitTypingIndicator };

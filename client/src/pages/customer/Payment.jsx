@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import {
     ShieldCheck,
@@ -20,6 +20,7 @@ import {
 
 import CustomerHeader from "./CustomerHeader";
 import API_BASE_URL from "../../config/api";
+import { getRoleAuthToken } from "../../services/socketClient";
 import { getProductImage } from "../../utils/customerProductImages";
 import { getCustomerCart, saveCustomerCart } from "../../utils/userStorage";
 
@@ -54,12 +55,29 @@ function formatExpiry(val) {
     return clean;
 }
 
+function isValidCardLuhn(numberStr) {
+    const digits = String(numberStr || "").replace(/\D/g, "");
+    if (digits.length < 13 || digits.length > 19) return false;
+    let sum = 0;
+    let shouldDouble = false;
+    for (let i = digits.length - 1; i >= 0; i -= 1) {
+        let d = Number(digits[i]);
+        if (shouldDouble) {
+            d *= 2;
+            if (d > 9) d -= 9;
+        }
+        sum += d;
+        shouldDouble = !shouldDouble;
+    }
+    return sum % 10 === 0;
+}
+
 export default function Payment() {
     const navigate = useNavigate();
     const location = useLocation();
 
     // Authentication verification
-    const token = localStorage.getItem("shopkartToken");
+    const token = getRoleAuthToken("customer");
     useEffect(() => {
         if (!token) {
             navigate("/login", { replace: true, state: { from: "/payment" } });
@@ -74,9 +92,15 @@ export default function Payment() {
         try {
             const raw = sessionStorage.getItem("shopkart_pending_checkout");
             if (raw) return JSON.parse(raw);
-        } catch {}
+        } catch (err) {
+            console.warn("Pending checkout parse warning:", err);
+        }
 
-        // Fallback from customer cart & user
+        if (location.state?.checkoutMode === "buy_now") {
+            return null;
+        }
+
+        // Fallback from customer cart & user (cart checkout only)
         try {
             const cart = getCustomerCart();
             const user = JSON.parse(localStorage.getItem("shopkartUser") || "{}");
@@ -87,6 +111,7 @@ export default function Payment() {
                 );
                 return {
                     orderId: "",
+                    checkoutMode: "cart",
                     products: cart,
                     customer: {
                         name: user.name || "Customer",
@@ -102,7 +127,9 @@ export default function Payment() {
                     totalAmount: subtotal,
                 };
             }
-        } catch {}
+        } catch (err) {
+            console.warn("Cart checkout fallback warning:", err);
+        }
 
         return null;
     }, [location.state]);
@@ -128,6 +155,21 @@ export default function Payment() {
     const [processingStep, setProcessingStep] = useState("");
     const [validationError, setValidationError] = useState("");
     const [fieldErrors, setFieldErrors] = useState({});
+    const [gatewayConfig, setGatewayConfig] = useState(null);
+    const [pendingPaymentInfo, setPendingPaymentInfo] = useState(null);
+    const idempotencyKeyRef = useRef("");
+
+    useEffect(() => {
+        if (!token) return;
+        fetch(`${API_BASE_URL}/api/payments/config`, {
+            headers: { Authorization: `Bearer ${token}` },
+        })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((cfg) => {
+                if (cfg?.success) setGatewayConfig(cfg);
+            })
+            .catch(() => {});
+    }, [token]);
 
     // Countdown timer for simulated UPI QR Code
     useEffect(() => {
@@ -186,138 +228,71 @@ export default function Payment() {
         totalAmount = 0,
     } = checkoutData;
 
-    // Validate inputs for current method
-    const validateInputs = () => {
+    // Validate inputs for current method (supports synchronous overrides from QA demo buttons)
+    const validateInputs = (overrides = {}, outcome = "success") => {
         setValidationError("");
         const errors = {};
 
+        // Cancelling does not require form field entry
+        if (outcome === "cancelled") {
+            setFieldErrors({});
+            return true;
+        }
+
+        const effectiveUpiId = String(overrides.upiId ?? upiId).trim();
+        const effectiveCardHolder = String(overrides.cardHolder ?? cardHolder).trim();
+        const effectiveCardNumber = String(overrides.cardNumber ?? cardNumber).replace(/\s+/g, "");
+        const effectiveCardExpiry = String(overrides.cardExpiry ?? cardExpiry).trim();
+        const effectiveCardCvv = String(overrides.cardCvv ?? cardCvv).trim();
+
         if (paymentMethod === "upi") {
             if (upiMode === "id") {
-                const clean = upiId.trim();
-                if (!clean) {
+                if (!effectiveUpiId) {
                     errors.upiId = "Please enter your UPI ID.";
-                } else if (!/^[\w.-]+@[\w.-]+$/.test(clean)) {
+                } else if (!/^[\w.-]+@[\w.-]{2,}$/.test(effectiveUpiId)) {
                     errors.upiId = "Please enter a valid UPI ID (e.g. name@okhdfcbank).";
                 }
+            } else if (upiMode === "qr" && qrTimeLeft <= 0) {
+                errors.qr = "This QR code has expired. Please refresh the QR timer to continue.";
             }
         } else if (paymentMethod === "card") {
-            const cleanNum = cardNumber.replace(/\s+/g, "");
-            if (!cardHolder.trim()) {
+            if (!effectiveCardHolder) {
                 errors.cardHolder = "Please enter the cardholder name.";
             }
-            if (cleanNum.length < 15 || cleanNum.length > 16 || !/^\d+$/.test(cleanNum)) {
-                errors.cardNumber = "Please enter a valid 16-digit card number.";
+            if (effectiveCardNumber.length < 15 || effectiveCardNumber.length > 16 || !/^\d+$/.test(effectiveCardNumber)) {
+                errors.cardNumber = "Please enter a valid 15 or 16-digit card number.";
+            } else if (!isValidCardLuhn(effectiveCardNumber)) {
+                errors.cardNumber = "Invalid card number checksum. Please check the digits entered.";
             }
-            if (!/^\d{2}\/\d{2}$/.test(cardExpiry)) {
+            if (!/^\d{2}\/\d{2}$/.test(effectiveCardExpiry)) {
                 errors.cardExpiry = "Expiry date must be in MM/YY format.";
             } else {
-                const [mm] = cardExpiry.split("/").map(Number);
+                const [mm, yy] = effectiveCardExpiry.split("/").map(Number);
                 if (mm < 1 || mm > 12) {
                     errors.cardExpiry = "Month must be between 01 and 12.";
+                } else {
+                    const now = new Date();
+                    const curYear = now.getFullYear() % 100;
+                    const curMonth = now.getMonth() + 1;
+                    if (yy < curYear || (yy === curYear && mm < curMonth)) {
+                        errors.cardExpiry = "This card appears to be expired.";
+                    }
                 }
             }
-            if (!/^\d{3,4}$/.test(cardCvv)) {
+            if (!/^\d{3,4}$/.test(effectiveCardCvv)) {
                 errors.cardCvv = "Please enter a valid 3 or 4-digit CVV.";
             }
         }
 
         setFieldErrors(errors);
         if (Object.keys(errors).length > 0) {
-            setValidationError("Please correct the highlighted payment details.");
+            setValidationError(errors.qr || "Please correct the highlighted payment details.");
             return false;
         }
         return true;
     };
 
-    // Main payment processor (handles demo success, demo failure, and COD)
-    const processPayment = async (simulatedOutcome = "success") => {
-        if (!validateInputs()) return;
-
-        setProcessing(true);
-        setValidationError("");
-
-        // Simulation progression message
-        setProcessingStep(
-            paymentMethod === "upi"
-                ? "Connecting with UPI Gateway & Verifying VPA..."
-                : paymentMethod === "card"
-                ? "Encrypting Card Details with 3D-Secure 256-bit..."
-                : "Confirming Cash on Delivery Order..."
-        );
-
-        await new Promise((resolve) => setTimeout(resolve, 800));
-
-        setProcessingStep(
-            simulatedOutcome === "success"
-                ? "Payment Authorized! Confirming your order with ShopKart..."
-                : "Simulating Gateway Response: Payment Declined by Issuing Bank..."
-        );
-
-        await new Promise((resolve) => setTimeout(resolve, 600));
-
-        if (simulatedOutcome === "failure") {
-            setProcessing(false);
-            // Preserve pending checkout data in sessionStorage so Retry Payment preserves everything!
-            sessionStorage.setItem("shopkart_pending_checkout", JSON.stringify(checkoutData));
-
-            navigate("/payment-failure", {
-                replace: true,
-                state: {
-                    orderId,
-                    attemptedAmount: totalAmount,
-                    paymentMethod:
-                        paymentMethod === "upi"
-                            ? `UPI (${upiMode === "id" ? (upiId || "VPA") : "QR Code"})`
-                            : "Credit / Debit Card",
-                    errorReason:
-                        "Transaction was declined by the simulated issuing bank. Your account was not charged.",
-                    orderData: checkoutData,
-                    simulated: true,
-                },
-            });
-            return;
-        }
-
-        // =========================================================
-        // SUCCESS OUTCOME: SAVE TO BACKEND & LOCAL STORAGE
-        // =========================================================
-        const isCOD = paymentMethod === "cod";
-        const finalPaymentStatus = isCOD ? "Pending" : "Paid";
-        const finalMethodName = isCOD ? "cod" : paymentMethod;
-
-        const orderPayload = {
-            ...checkoutData,
-            orderId: orderId || `SK${Date.now().toString().slice(-10)}`,
-            checkoutMode: checkoutData.checkoutMode || location.state?.checkoutMode || "cart",
-            paymentMethod: finalMethodName,
-            paymentStatus: finalPaymentStatus,
-            orderStatus: "Order Placed",
-            createdAt: new Date().toISOString(),
-        };
-
-        let savedOrder = orderPayload;
-
-        try {
-            const res = await fetch(`${API_BASE_URL}/api/orders`, {
-                method: "POST",
-                headers: {
-                    "Content-Type": "application/json",
-                    Authorization: `Bearer ${token}`,
-                },
-                body: JSON.stringify({ order: orderPayload }),
-            });
-
-            if (res.ok) {
-                const data = await res.json();
-                if (data?.order) {
-                    savedOrder = data.order;
-                }
-            }
-        } catch (serverErr) {
-            console.error("Order server creation fallback:", serverErr);
-        }
-
-        // Update local cache
+    const completeOrderLocalState = (savedOrder) => {
         try {
             const existingOrders = JSON.parse(localStorage.getItem("shopkartOrders") || "[]");
             const finalId = savedOrder.orderId || savedOrder.id || orderId;
@@ -327,53 +302,314 @@ export default function Payment() {
             ];
             localStorage.setItem("shopkartOrders", JSON.stringify(updatedList));
             window.dispatchEvent(new Event("shopkart-orders-updated"));
-        } catch {}
+            window.dispatchEvent(new Event("shopkart-customer-notifications-updated"));
+        } catch (cacheErr) {
+            console.warn("Order cache update warning:", cacheErr);
+        }
 
-        // Clear appropriate session/cart state based on checkout mode
         const activeCheckoutMode = String(
-            orderPayload.checkoutMode || checkoutData.checkoutMode || location.state?.checkoutMode || "cart"
+            savedOrder.checkoutMode || checkoutData.checkoutMode || location.state?.checkoutMode || "cart"
         ).toLowerCase();
 
         if (activeCheckoutMode === "buy_now") {
             try {
                 sessionStorage.removeItem("shopkart_buynow_checkout");
                 sessionStorage.removeItem("shopkart_pending_checkout");
-            } catch {}
-            // Persistent customer cart remains completely untouched!
+            } catch {
+                // ignore sessionStorage errors
+            }
         } else {
-            // Cart checkout: clear customer cart
             saveCustomerCart([]);
             localStorage.removeItem("shopkartCart");
             window.dispatchEvent(new Event("shopkartCartChanged"));
             try {
                 sessionStorage.removeItem("shopkart_pending_checkout");
-            } catch {}
+            } catch {
+                // ignore sessionStorage errors
+            }
+        }
+    };
+
+    // Main payment processor: Cash on Delivery OR Backend-Verified Online Gateway (Card & UPI)
+    const processPayment = async (simulatedOutcome = "success", overrides = {}) => {
+        if (processing) return;
+        if (!validateInputs(overrides, simulatedOutcome)) return;
+
+        const activeToken = getRoleAuthToken("customer");
+        if (!activeToken) {
+            setValidationError("Your session has expired. Please log in again to place your order.");
+            return;
         }
 
-        setProcessing(false);
+        setProcessing(true);
+        setValidationError("");
+        setPendingPaymentInfo(null);
 
-        if (isCOD) {
-            // COD routes directly to Order Success page
-            navigate(`/order-success/${savedOrder.orderId || orderId}`, {
-                replace: true,
-                state: { order: savedOrder },
+        const stableOrderId = orderId || checkoutData.orderId || `SK${Date.now().toString().slice(-10)}`;
+        if (!idempotencyKeyRef.current) {
+            idempotencyKeyRef.current = `IDEM_${stableOrderId}_${Date.now().toString(36)}`;
+        }
+        const resolvedCheckoutMode = checkoutData.checkoutMode || location.state?.checkoutMode || "cart";
+        const effectiveUpiId = String(overrides.upiId ?? upiId).trim();
+        const effectiveCardNumber = String(overrides.cardNumber ?? cardNumber).replace(/\s+/g, "");
+        const methodDisplayLabel = paymentMethod === "upi"
+            ? `UPI (${upiMode === "id" ? (effectiveUpiId || "VPA") : "QR Code"})`
+            : `Card (${detectCardBrand(effectiveCardNumber)} •••• ${effectiveCardNumber.slice(-4) || "XXXX"})`;
+
+        // =========================================================
+        // CASH ON DELIVERY (COD) -> DIRECT ORDER CREATION
+        // =========================================================
+        if (paymentMethod === "cod") {
+            setProcessingStep("Confirming Cash on Delivery Order...");
+            const codOrderPayload = {
+                ...checkoutData,
+                orderId: stableOrderId,
+                checkoutMode: resolvedCheckoutMode,
+                paymentMethod: "cod",
+                paymentStatus: "Pending",
+                orderStatus: "Order Placed",
+                createdAt: new Date().toISOString(),
+            };
+
+            try {
+                const res = await fetch(`${API_BASE_URL}/api/orders`, {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                        Authorization: `Bearer ${activeToken}`,
+                    },
+                    body: JSON.stringify({ order: codOrderPayload }),
+                });
+
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    setProcessing(false);
+                    setValidationError(data.message || `Order creation failed (HTTP ${res.status}). Your cart was not modified.`);
+                    return;
+                }
+                const savedOrder = data?.order || codOrderPayload;
+                completeOrderLocalState(savedOrder);
+                setProcessing(false);
+                navigate(`/order-success/${savedOrder.orderId || stableOrderId}`, {
+                    replace: true,
+                    state: { order: savedOrder },
+                });
+            } catch (serverErr) {
+                console.error("COD Order creation error:", serverErr);
+                setProcessing(false);
+                setValidationError("Network connection failed. Unable to reach ShopKart server.");
+            }
+            return;
+        }
+
+        // =========================================================
+        // ONLINE PAYMENT (UPI / CARD): BACKEND INITIATE -> VERIFY
+        // =========================================================
+        setProcessingStep(
+            paymentMethod === "upi"
+                ? "Initializing UPI Gateway Session..."
+                : "Initializing 256-Bit Encrypted Card Session..."
+        );
+
+        const safeOrderData = {
+            ...checkoutData,
+            orderId: stableOrderId,
+            checkoutMode: resolvedCheckoutMode,
+            couponCode: checkoutData.couponCode || (typeof appliedCoupon === "string" ? appliedCoupon : appliedCoupon?.code) || undefined,
+        };
+
+        let initData;
+        try {
+            const initRes = await fetch(`${API_BASE_URL}/api/payments/initiate`, {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    Authorization: `Bearer ${activeToken}`,
+                },
+                // Security: never send full cardNumber or CVV over the network
+                body: JSON.stringify({
+                    method: paymentMethod,
+                    upiMode: paymentMethod === "upi" ? upiMode : undefined,
+                    upiId: paymentMethod === "upi" && upiMode === "id" ? (effectiveUpiId || "sandbox@okhdfcbank") : undefined,
+                    cardBrand: paymentMethod === "card" ? detectCardBrand(effectiveCardNumber) : undefined,
+                    cardLast4: paymentMethod === "card" ? (effectiveCardNumber.slice(-4) || "4242") : undefined,
+                    idempotencyKey: idempotencyKeyRef.current,
+                    orderData: safeOrderData,
+                }),
             });
-        } else {
-            // Online payments route to Payment Success page
+
+            initData = await initRes.json().catch(() => ({}));
+            if (!initRes.ok) {
+                setProcessing(false);
+                setValidationError(initData.message || `Payment initialization failed (HTTP ${initRes.status}).`);
+                return;
+            }
+
+            // Duplicate payment guard: already paid previously
+            if (initData.alreadyPaid && initData.order) {
+                completeOrderLocalState(initData.order);
+                setProcessing(false);
+                navigate("/payment-success", {
+                    replace: true,
+                    state: {
+                        orderId: initData.order.orderId || stableOrderId,
+                        amount: initData.payment?.amount ?? totalAmount,
+                        paymentMethod: methodDisplayLabel,
+                        transactionId: initData.payment?.transactionId,
+                        order: initData.order,
+                        simulated: initData.payment?.gatewayMode !== "razorpay",
+                    },
+                });
+                return;
+            }
+        } catch (netErr) {
+            console.error("Payment initiate network error:", netErr);
+            setProcessing(false);
+            setValidationError("Network connection failed while contacting payment gateway. Please retry.");
+            return;
+        }
+
+        const sessionPayment = initData.payment;
+        setProcessingStep(
+            simulatedOutcome === "cancelled"
+                ? "Cancelling Payment Session..."
+                : simulatedOutcome === "failure"
+                    ? "Verifying Gateway Declined Response..."
+                    : simulatedOutcome === "pending"
+                        ? "Registering Pending Bank Confirmation..."
+                        : "Verifying Payment Signature & Confirming Order..."
+        );
+
+        await new Promise((resolve) => setTimeout(resolve, 450));
+
+        try {
+            const verifyRes = await fetch(`${API_BASE_URL}/api/payments/verify`, {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    Authorization: `Bearer ${activeToken}`,
+                },
+                body: JSON.stringify({
+                    paymentId: sessionPayment.paymentId,
+                    gatewayOrderId: sessionPayment.gatewayOrderId,
+                    signature: sessionPayment.signature,
+                    outcome: simulatedOutcome === "failure" ? "failed" : simulatedOutcome,
+                    orderData: safeOrderData,
+                }),
+            });
+
+            const verifyData = await verifyRes.json().catch(() => ({}));
+
+            if (verifyData.status === "Pending") {
+                setProcessing(false);
+                setPendingPaymentInfo({
+                    paymentId: verifyData.paymentId || sessionPayment.paymentId,
+                    transactionId: verifyData.transactionId || "",
+                    message: verifyData.message || "Payment is pending confirmation from your bank/UPI app.",
+                    session: sessionPayment,
+                    safeOrderData,
+                    methodDisplayLabel,
+                });
+                idempotencyKeyRef.current = `IDEM_${stableOrderId}_${Date.now().toString(36)}`;
+                return;
+            }
+
+            if (verifyData.status === "Cancelled") {
+                setProcessing(false);
+                sessionStorage.setItem("shopkart_pending_checkout", JSON.stringify(safeOrderData));
+                idempotencyKeyRef.current = `IDEM_${stableOrderId}_${Date.now().toString(36)}`;
+                setValidationError("Payment cancelled. Your account was not charged — you can choose another payment method or retry.");
+                return;
+            }
+
+            if (!verifyRes.ok || !verifyData.success || verifyData.status === "Failed") {
+                setProcessing(false);
+                sessionStorage.setItem("shopkart_pending_checkout", JSON.stringify(safeOrderData));
+                idempotencyKeyRef.current = `IDEM_${stableOrderId}_${Date.now().toString(36)}`;
+                navigate("/payment-failure", {
+                    replace: true,
+                    state: {
+                        orderId: stableOrderId,
+                        paymentId: verifyData.paymentId || sessionPayment.paymentId,
+                        transactionId: verifyData.transactionId || "",
+                        status: "Failed",
+                        attemptedAmount: totalAmount,
+                        paymentMethod: methodDisplayLabel,
+                        errorReason: verifyData.message || "Transaction verification failed.",
+                        orderData: safeOrderData,
+                        simulated: sessionPayment.gatewayMode !== "razorpay",
+                    },
+                });
+                return;
+            }
+
+            const savedOrder = verifyData.order || safeOrderData;
+            completeOrderLocalState(savedOrder);
+            setProcessing(false);
+
             navigate("/payment-success", {
                 replace: true,
                 state: {
-                    orderId: savedOrder.orderId || orderId,
-                    amount: totalAmount,
-                    paymentMethod:
-                        paymentMethod === "upi"
-                            ? `UPI (${upiMode === "id" ? (upiId || "VPA") : "QR Code"})`
-                            : `Card (${detectCardBrand(cardNumber)} •••• ${cardNumber.slice(-4) || "XXXX"})`,
-                    transactionId: `TXN_SIM_${Date.now().toString().slice(-8)}`,
+                    orderId: savedOrder.orderId || stableOrderId,
+                    amount: verifyData.payment?.amount ?? totalAmount,
+                    paymentMethod: methodDisplayLabel,
+                    transactionId: verifyData.payment?.transactionId || savedOrder.transactionId,
                     order: savedOrder,
-                    simulated: true,
+                    simulated: verifyData.payment?.gatewayMode !== "razorpay",
                 },
             });
+        } catch (verifyErr) {
+            console.error("Payment verify error:", verifyErr);
+            setProcessing(false);
+            idempotencyKeyRef.current = `IDEM_${stableOrderId}_${Date.now().toString(36)}`;
+            setValidationError("Transaction verification failed due to a network error. Please retry.");
+        }
+    };
+
+    const handleCheckPendingStatus = async () => {
+        if (!pendingPaymentInfo || processing) return;
+        const activeToken = getRoleAuthToken("customer");
+        if (!activeToken) return;
+        setProcessing(true);
+        setProcessingStep("Checking Latest Bank / UPI Confirmation...");
+        try {
+            const res = await fetch(`${API_BASE_URL}/api/payments/${encodeURIComponent(pendingPaymentInfo.paymentId)}/status`, {
+                headers: { Authorization: `Bearer ${activeToken}` },
+            });
+            const data = await res.json().catch(() => ({}));
+            if (data?.payment?.status === "Paid") {
+                const verifyRes = await fetch(`${API_BASE_URL}/api/payments/verify`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json", Authorization: `Bearer ${activeToken}` },
+                    body: JSON.stringify({
+                        paymentId: pendingPaymentInfo.session.paymentId,
+                        gatewayOrderId: pendingPaymentInfo.session.gatewayOrderId,
+                        signature: pendingPaymentInfo.session.signature,
+                        outcome: "success",
+                        orderData: pendingPaymentInfo.safeOrderData,
+                    }),
+                });
+                const vData = await verifyRes.json().catch(() => ({}));
+                if (vData?.order) completeOrderLocalState(vData.order);
+                setProcessing(false);
+                navigate("/payment-success", {
+                    replace: true,
+                    state: {
+                        orderId: pendingPaymentInfo.safeOrderData.orderId,
+                        amount: data.payment.amount,
+                        paymentMethod: pendingPaymentInfo.methodDisplayLabel,
+                        transactionId: data.payment.transactionId,
+                        order: vData?.order,
+                        simulated: data.payment.gatewayMode !== "razorpay",
+                    },
+                });
+                return;
+            }
+            setProcessing(false);
+            setValidationError(`Payment status is still ${data?.payment?.status || "Pending"}. You can also retry with Card or UPI.`);
+        } catch {
+            setProcessing(false);
+            setValidationError("Unable to reach server to check pending status.");
         }
     };
 
@@ -424,6 +660,52 @@ export default function Payment() {
                     <div className="payment-error-alert" role="alert">
                         <AlertCircle size={18} />
                         <span>{validationError}</span>
+                    </div>
+                )}
+
+                {/* Pending Bank/UPI Confirmation Alert */}
+                {pendingPaymentInfo && (
+                    <div className="payment-demo-controls-box" style={{ marginBottom: "16px", borderColor: "#f59e0b", background: "#fffbeb" }} role="status">
+                        <div className="demo-controls-header">
+                            <span style={{ color: "#b45309", fontWeight: 700, display: "flex", alignItems: "center", gap: "6px" }}>
+                                <Clock size={16} />
+                                Payment Pending Confirmation
+                            </span>
+                            <small style={{ color: "#92400e", fontFamily: "monospace" }}>
+                                {pendingPaymentInfo.transactionId || pendingPaymentInfo.paymentId}
+                            </small>
+                        </div>
+                        <p className="demo-controls-desc" style={{ color: "#78350f" }}>
+                            {pendingPaymentInfo.message}
+                        </p>
+                        <div className="demo-buttons-row">
+                            <button
+                                type="button"
+                                className="demo-btn success"
+                                disabled={processing}
+                                onClick={handleCheckPendingStatus}
+                            >
+                                <RotateCcw size={15} />
+                                Check Payment Status
+                            </button>
+                            <button
+                                type="button"
+                                className="demo-btn failure"
+                                disabled={processing}
+                                onClick={() => setPendingPaymentInfo(null)}
+                            >
+                                <AlertCircle size={15} />
+                                Try Another Method
+                            </button>
+                        </div>
+                    </div>
+                )}
+
+                {/* Gateway Sandbox Notice */}
+                {gatewayConfig && !gatewayConfig.realGatewayConfigured && (
+                    <div className="card-security-note" style={{ marginBottom: "16px" }}>
+                        <FlaskConical size={14} />
+                        <span>{gatewayConfig.limitationNotice}</span>
                     </div>
                 )}
 
@@ -623,24 +905,53 @@ export default function Payment() {
                                             <div className="upi-qr-timer">
                                                 <Clock size={13} />
                                                 <span>
-                                                    QR Code expires in <strong>{formatTimer(qrTimeLeft)}</strong>
+                                                    {qrTimeLeft > 0 ? (
+                                                        <>QR Code expires in <strong>{formatTimer(qrTimeLeft)}</strong></>
+                                                    ) : (
+                                                        <strong style={{ color: "#dc2626" }}>QR Code Expired</strong>
+                                                    )}
                                                 </span>
+                                                {qrTimeLeft === 0 && (
+                                                    <button
+                                                        type="button"
+                                                        className="upi-chip-btn"
+                                                        onClick={() => {
+                                                            setQrTimeLeft(300);
+                                                            setFieldErrors((prev) => ({ ...prev, qr: null }));
+                                                            setValidationError("");
+                                                        }}
+                                                    >
+                                                        Regenerate QR
+                                                    </button>
+                                                )}
                                             </div>
                                             <small className="upi-qr-demo-notice">
-                                                Simulated QR code for demonstration purposes. Scan with any demo UPI app.
+                                                Backend-verified UPI intent QR (`INR`). Test VPAs: use normal ID for success, `fail@upi` to test decline, `pending@upi` for pending.
                                             </small>
                                         </div>
                                     )}
 
-                                    {/* Primary Button */}
-                                    <button
-                                        type="button"
-                                        className="payment-primary-submit-btn"
-                                        onClick={() => processPayment("success")}
-                                    >
-                                        <Lock size={18} />
-                                        <span>Pay ₹{totalAmount.toLocaleString("en-IN")} via UPI</span>
-                                    </button>
+                                    {/* Primary & Cancel Buttons */}
+                                    <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+                                        <button
+                                            type="button"
+                                            className="payment-primary-submit-btn"
+                                            style={{ flex: 1 }}
+                                            disabled={processing}
+                                            onClick={() => processPayment("success")}
+                                        >
+                                            <Lock size={18} />
+                                            <span>Pay ₹{totalAmount.toLocaleString("en-IN")} via UPI</span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className="payment-back-button secondary"
+                                            disabled={processing}
+                                            onClick={() => processPayment("cancelled")}
+                                        >
+                                            Cancel Payment
+                                        </button>
+                                    </div>
 
                                     {/* Demo Simulation Controls */}
                                     <div className="payment-demo-controls-box">
@@ -652,15 +963,17 @@ export default function Payment() {
                                             <small>Evaluator QA verification</small>
                                         </div>
                                         <p className="demo-controls-desc">
-                                            Test both gateway authorization responses without real bank deductions:
+                                            Test backend-verified UPI responses without real bank deductions:
                                         </p>
                                         <div className="demo-buttons-row">
                                             <button
                                                 type="button"
                                                 className="demo-btn success"
+                                                disabled={processing}
                                                 onClick={() => {
-                                                    if (!upiId) setUpiId("demo.user@okhdfcbank");
-                                                    processPayment("success");
+                                                    const nextUpi = upiId || "demo.user@okhdfcbank";
+                                                    if (!upiId) setUpiId(nextUpi);
+                                                    processPayment("success", { upiId: nextUpi });
                                                 }}
                                             >
                                                 <CheckCircle2 size={16} />
@@ -669,13 +982,28 @@ export default function Payment() {
                                             <button
                                                 type="button"
                                                 className="demo-btn failure"
+                                                disabled={processing}
                                                 onClick={() => {
-                                                    if (!upiId) setUpiId("demo.user@okhdfcbank");
-                                                    processPayment("failure");
+                                                    const nextUpi = upiId || "demo.user@okhdfcbank";
+                                                    if (!upiId) setUpiId(nextUpi);
+                                                    processPayment("failure", { upiId: nextUpi });
                                                 }}
                                             >
                                                 <AlertCircle size={16} />
                                                 Simulate UPI Failure
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className="demo-btn"
+                                                disabled={processing}
+                                                onClick={() => {
+                                                    const nextUpi = upiId || "demo.user@okhdfcbank";
+                                                    if (!upiId) setUpiId(nextUpi);
+                                                    processPayment("pending", { upiId: nextUpi });
+                                                }}
+                                            >
+                                                <Clock size={16} />
+                                                Simulate Pending
                                             </button>
                                         </div>
                                     </div>
@@ -839,15 +1167,27 @@ export default function Payment() {
                                         </span>
                                     </div>
 
-                                    {/* Primary Button */}
-                                    <button
-                                        type="button"
-                                        className="payment-primary-submit-btn"
-                                        onClick={() => processPayment("success")}
-                                    >
-                                        <Lock size={18} />
-                                        <span>Pay ₹{totalAmount.toLocaleString("en-IN")} Securely</span>
-                                    </button>
+                                    {/* Primary & Cancel Buttons */}
+                                    <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+                                        <button
+                                            type="button"
+                                            className="payment-primary-submit-btn"
+                                            style={{ flex: 1 }}
+                                            disabled={processing}
+                                            onClick={() => processPayment("success")}
+                                        >
+                                            <Lock size={18} />
+                                            <span>Pay ₹{totalAmount.toLocaleString("en-IN")} Securely</span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className="payment-back-button secondary"
+                                            disabled={processing}
+                                            onClick={() => processPayment("cancelled")}
+                                        >
+                                            Cancel Payment
+                                        </button>
+                                    </div>
 
                                     {/* Demo Controls */}
                                     <div className="payment-demo-controls-box">
@@ -859,19 +1199,26 @@ export default function Payment() {
                                             <small>Evaluator QA verification</small>
                                         </div>
                                         <p className="demo-controls-desc">
-                                            Simulate either bank authorization response without real money:
+                                            Simulate bank authorization responses without real money:
                                         </p>
                                         <div className="demo-buttons-row">
                                             <button
                                                 type="button"
                                                 className="demo-btn success"
+                                                disabled={processing}
                                                 onClick={() => {
-                                                    if (!cardHolder) setCardHolder("DEMO USER");
-                                                    if (!cardNumber) setCardNumber("4242 4242 4242 4242");
-                                                    if (!cardExpiry) setCardExpiry("12/28");
-                                                    if (!cardCvv) setCardCvv("123");
+                                                    const overrides = {
+                                                        cardHolder: cardHolder || "DEMO USER",
+                                                        cardNumber: cardNumber || "4242 4242 4242 4242",
+                                                        cardExpiry: cardExpiry || "12/28",
+                                                        cardCvv: cardCvv || "123",
+                                                    };
+                                                    if (!cardHolder) setCardHolder(overrides.cardHolder);
+                                                    if (!cardNumber) setCardNumber(overrides.cardNumber);
+                                                    if (!cardExpiry) setCardExpiry(overrides.cardExpiry);
+                                                    if (!cardCvv) setCardCvv(overrides.cardCvv);
                                                     setFieldErrors({});
-                                                    processPayment("success");
+                                                    processPayment("success", overrides);
                                                 }}
                                             >
                                                 <CheckCircle2 size={16} />
@@ -880,13 +1227,20 @@ export default function Payment() {
                                             <button
                                                 type="button"
                                                 className="demo-btn failure"
+                                                disabled={processing}
                                                 onClick={() => {
-                                                    if (!cardHolder) setCardHolder("DEMO USER");
-                                                    if (!cardNumber) setCardNumber("4242 4242 4242 4242");
-                                                    if (!cardExpiry) setCardExpiry("12/28");
-                                                    if (!cardCvv) setCardCvv("123");
+                                                    const overrides = {
+                                                        cardHolder: cardHolder || "DEMO USER",
+                                                        cardNumber: cardNumber || "4242 4242 4242 4242",
+                                                        cardExpiry: cardExpiry || "12/28",
+                                                        cardCvv: cardCvv || "123",
+                                                    };
+                                                    if (!cardHolder) setCardHolder(overrides.cardHolder);
+                                                    if (!cardNumber) setCardNumber(overrides.cardNumber);
+                                                    if (!cardExpiry) setCardExpiry(overrides.cardExpiry);
+                                                    if (!cardCvv) setCardCvv(overrides.cardCvv);
                                                     setFieldErrors({});
-                                                    processPayment("failure");
+                                                    processPayment("failure", overrides);
                                                 }}
                                             >
                                                 <AlertCircle size={16} />
@@ -1003,7 +1357,9 @@ export default function Payment() {
 
                                 {couponDiscount > 0 && (
                                     <div className="payment-breakdown-row discount">
-                                        <span>Coupon Discount ({appliedCoupon})</span>
+                                        <span>
+                                            Coupon Discount ({typeof appliedCoupon === "string" ? appliedCoupon : (appliedCoupon?.code || "Applied")})
+                                        </span>
                                         <span>- ₹{couponDiscount.toLocaleString("en-IN")}</span>
                                     </div>
                                 )}

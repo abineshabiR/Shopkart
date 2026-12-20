@@ -24,6 +24,7 @@ import { getCustomerNotifications } from "../../utils/customerNotifications";
 import { getCustomerCart, getCustomerWishlist, syncUserWishlistWithServer } from "../../utils/userStorage";
 import { getProducts, clearProductsCache } from "../../api/products";
 import { getInitialTheme, toggleTheme } from "../../utils/theme";
+import { disconnectSupportSocket, getRoleAuthToken, getSupportSocket } from "../../services/socketClient";
 import API_BASE_URL from "../../config/api";
 
 import "./CustomerHeader.css";
@@ -158,6 +159,32 @@ function CustomerHeader({ active = "" }) {
         };
     }, [accountMenuOpen]);
 
+    const filterAndShow = (products, query, categoryFilter) => {
+        const tokens = query.split(/\s+/).filter(Boolean);
+
+        const matches = products.filter((p) => {
+            // Category check if specific category is selected
+            if (categoryFilter !== "All") {
+                const prodCat = (p.category || "").toLowerCase();
+                if (!prodCat.includes(categoryFilter.toLowerCase())) {
+                    return false;
+                }
+            }
+
+            const name = (p.name || p.productName || p.title || "").toLowerCase();
+            const brand = (p.brand || "").toLowerCase();
+            const category = (p.category || "").toLowerCase();
+            const desc = (p.description || "").toLowerCase();
+
+            const combined = `${name} ${brand} ${category} ${desc}`;
+            return tokens.every((token) => combined.includes(token));
+        });
+
+        setSuggestions(matches.slice(0, 6));
+        setShowSuggestions(true);
+        setSelectedIndex(-1);
+    };
+
     // Filter autocomplete suggestions with debouncing
     useEffect(() => {
         if (debounceTimerRef.current) {
@@ -197,38 +224,12 @@ function CustomerHeader({ active = "" }) {
         };
     }, [search, searchCategory, allProducts]);
 
-    const filterAndShow = (products, query, categoryFilter) => {
-        const tokens = query.split(/\s+/).filter(Boolean);
-
-        const matches = products.filter((p) => {
-            // Category check if specific category is selected
-            if (categoryFilter !== "All") {
-                const prodCat = (p.category || "").toLowerCase();
-                if (!prodCat.includes(categoryFilter.toLowerCase())) {
-                    return false;
-                }
-            }
-
-            const name = (p.name || p.productName || p.title || "").toLowerCase();
-            const brand = (p.brand || "").toLowerCase();
-            const category = (p.category || "").toLowerCase();
-            const desc = (p.description || "").toLowerCase();
-
-            const combined = `${name} ${brand} ${category} ${desc}`;
-            return tokens.every((token) => combined.includes(token));
-        });
-
-        setSuggestions(matches.slice(0, 6));
-        setShowSuggestions(true);
-        setSelectedIndex(-1);
-    };
-
     const refreshCounts = () => {
         refreshUser();
 
         // Refresh Notifications count
         try {
-            const token = localStorage.getItem("shopkartToken");
+            const token = getRoleAuthToken("customer");
             if (token) {
                 fetch(`${API_BASE_URL}/api/notifications/unread-count`, {
                     headers: { Authorization: `Bearer ${token}` }
@@ -338,7 +339,16 @@ function CustomerHeader({ active = "" }) {
             window.addEventListener(eventName, handleSyncEvent);
         });
 
+        const custSocket = getSupportSocket("customer");
+        const handleNotifSocket = () => {
+            refreshCounts();
+        };
+        custSocket.on("notification:created", handleNotifSocket);
+        custSocket.on("notification:updated", handleNotifSocket);
+
         return () => {
+            custSocket.off("notification:created", handleNotifSocket);
+            custSocket.off("notification:updated", handleNotifSocket);
             events.forEach((eventName) => {
                 window.removeEventListener(eventName, handleSyncEvent);
             });
@@ -417,9 +427,22 @@ function CustomerHeader({ active = "" }) {
     const handleLogout = () => {
         if (hoverCloseTimeoutRef.current) clearTimeout(hoverCloseTimeoutRef.current);
         clearProductsCache();
+        disconnectSupportSocket("customer");
         localStorage.removeItem("shopkartToken");
+        localStorage.removeItem("shopkartCustomerToken");
         localStorage.removeItem("shopkartUser");
         localStorage.removeItem("shopkartLoggedIn");
+        localStorage.removeItem("shopkartOrders");
+        localStorage.removeItem("shopkartDeliveryAddresses");
+        localStorage.removeItem("shopkartProfile");
+        localStorage.removeItem("shopkartCommunicationPreferences");
+        localStorage.removeItem("shopkartSupportTickets");
+        try {
+            sessionStorage.removeItem("shopkart_buynow_checkout");
+            sessionStorage.removeItem("shopkart_pending_checkout");
+        } catch {
+            // ignore sessionStorage errors
+        }
         setCurrentUser(null);
         setAccountMenuOpen(false);
         setMobileMenuOpen(false);

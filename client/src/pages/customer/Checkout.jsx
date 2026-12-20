@@ -33,6 +33,7 @@ import {
 import API_BASE_URL from "../../config/api";
 import { getProductImage } from "../../utils/customerProductImages";
 import { getCustomerCart, saveCustomerCart } from "../../utils/userStorage";
+import { getRoleAuthToken } from "../../services/socketClient";
 import CustomerHeader from "./CustomerHeader";
 
 import "./Checkout.css";
@@ -177,7 +178,7 @@ function Checkout() {
     // INITIALIZATION & AUTH CHECK
     // =========================================================
     useEffect(() => {
-        const token = localStorage.getItem("shopkartToken");
+        const token = getRoleAuthToken("customer");
         if (!token) {
             navigate("/login", { replace: true, state: { from: "/checkout", ...location.state } });
             return;
@@ -187,14 +188,23 @@ function Checkout() {
         let isBuyNow = location.state?.checkoutMode === "buy_now" || Boolean(location.state?.buyNowItem);
         let buyNowItem = location.state?.buyNowItem || null;
 
-        if (!buyNowItem && location.state?.checkoutMode !== "cart") {
+        const currentCartSnapshot = getCustomerCart();
+        if (!buyNowItem && !location.state?.checkoutMode && currentCartSnapshot.length === 0) {
             try {
                 const sessionRaw = sessionStorage.getItem("shopkart_buynow_checkout");
                 if (sessionRaw) {
                     buyNowItem = JSON.parse(sessionRaw);
                     isBuyNow = true;
                 }
-            } catch {}
+            } catch (err) {
+                console.warn("Session Buy Now parse warning:", err);
+            }
+        } else if (location.state?.checkoutMode === "cart") {
+            try {
+                sessionStorage.removeItem("shopkart_buynow_checkout");
+            } catch {
+                // ignore
+            }
         }
 
         let checkoutItems = [];
@@ -204,11 +214,7 @@ function Checkout() {
             checkoutItems = [buyNowItem];
             activeMode = "buy_now";
         } else {
-            try {
-                checkoutItems = getCustomerCart();
-            } catch {
-                checkoutItems = [];
-            }
+            checkoutItems = Array.isArray(currentCartSnapshot) ? currentCartSnapshot : [];
             activeMode = "cart";
         }
 
@@ -248,19 +254,30 @@ function Checkout() {
         try {
             const raw = localStorage.getItem(addressStorageKey);
             if (raw) localAddresses = JSON.parse(raw);
-            if (!Array.isArray(localAddresses) || localAddresses.length === 0) {
-                const legacy = localStorage.getItem("shopkartDeliveryAddresses");
-                if (legacy) localAddresses = JSON.parse(legacy);
-            }
         } catch {
             localAddresses = [];
         }
+
+        const applyAddressFields = (addr) => {
+            setSelectedAddressId(String(addr.id || addr._id || ""));
+            setName(addr.name || "");
+            setPhone(addr.mobile || "");
+            setAddress(
+                [addr.house, addr.area, addr.landmark ? `Landmark: ${addr.landmark}` : ""]
+                    .filter(Boolean)
+                    .join(", ")
+            );
+            setCity(addr.city || "");
+            if (addr.state) setStateVal(addr.state);
+            setPincode(addr.pincode || "");
+            setFieldErrors({});
+        };
 
         if (Array.isArray(localAddresses) && localAddresses.length > 0) {
             setSavedAddresses(localAddresses);
             const defaultAddr = localAddresses.find((a) => a.isDefaultShipping) || localAddresses[0];
             if (defaultAddr) {
-                applyAddressToForm(defaultAddr);
+                applyAddressFields(defaultAddr);
             }
         } else {
             setIsNewAddressMode(true);
@@ -291,11 +308,13 @@ function Checkout() {
                     setIsNewAddressMode(false);
                     try {
                         localStorage.setItem(addressStorageKey, JSON.stringify(normalized));
-                    } catch {}
+                    } catch (err) {
+                        console.warn("Address cache write error:", err);
+                    }
 
                     const defaultAddr = normalized.find((a) => a.isDefaultShipping) || normalized[0];
                     if (defaultAddr) {
-                        applyAddressToForm(defaultAddr);
+                        applyAddressFields(defaultAddr);
                     }
                 }
             })
@@ -507,7 +526,7 @@ function Checkout() {
             return;
         }
 
-        const token = localStorage.getItem("shopkartToken");
+        const token = getRoleAuthToken("customer");
         if (!token) {
             setError("Authentication is required. Redirecting to login...");
             navigate("/login", { state: { from: "/checkout" } });
@@ -543,7 +562,8 @@ function Checkout() {
             subtotalAmount: totalAmount,
             rewardCoinsUsed: coinsUsed,
             rewardCoinsEarned: earnedCoins,
-            appliedCoupon: appliedCoupon ? appliedCoupon.code : null,
+            couponCode: appliedCoupon ? (typeof appliedCoupon === "string" ? appliedCoupon : appliedCoupon.code) : null,
+            appliedCoupon: appliedCoupon ? (typeof appliedCoupon === "string" ? appliedCoupon : appliedCoupon.code) : null,
             couponDiscount: couponDiscount || 0,
             totalAmount: finalAmount,
             paymentMethod,
@@ -726,14 +746,19 @@ function Checkout() {
             } catch {}
         }
 
-        // WhatsApp notification (fire and forget)
+        // WhatsApp notification (fire and forget with auth token)
         try {
             fetch(`${API_BASE_URL}/api/orders/confirm-whatsapp`, {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
+                headers: {
+                    "Content-Type": "application/json",
+                    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                },
                 body: JSON.stringify({ order: confirmedOrder }),
             }).catch(() => {});
-        } catch {}
+        } catch (err) {
+            console.warn("WhatsApp confirm dispatch error:", err);
+        }
 
         setLoading(false);
         navigate(`/order-success/${finalOrderId}`, { replace: true });

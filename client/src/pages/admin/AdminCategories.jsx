@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { readProducts, writeProducts } from "../../utils_admin";
+import { readProducts, writeProducts, updateProductOnServer } from "../../utils_admin";
 import { clearProductsCache } from "../../api/products";
 import API_BASE_URL from "../../config/api";
 
@@ -152,8 +152,11 @@ function AdminCategories() {
             const updatedCategories = categories.map((cat) => (cat === oldName ? name : cat));
             setCategories(updatedCategories);
 
-            // Reassign existing products from oldName to newName
-            const assignedCount = getAssignedCount(oldName);
+            // Reassign existing products from oldName to newName (local + MongoDB)
+            const affectedProducts = products.filter(
+                (prod) => String(prod.category || "").trim().toLowerCase() === oldName.toLowerCase()
+            );
+            const assignedCount = affectedProducts.length;
             if (assignedCount > 0) {
                 const updatedProducts = products.map((prod) => {
                     if (String(prod.category || "").trim().toLowerCase() === oldName.toLowerCase()) {
@@ -165,6 +168,13 @@ function AdminCategories() {
                 setProducts(updatedProducts);
                 clearProductsCache();
                 window.dispatchEvent(new Event("shopkart-products-updated"));
+
+                Promise.allSettled(
+                    affectedProducts.map((p) => {
+                        const targetId = p._id || p.productId || p.id;
+                        return targetId ? updateProductOnServer(targetId, { category: name }) : Promise.resolve();
+                    })
+                ).catch(() => {});
             }
 
             setFeedback({

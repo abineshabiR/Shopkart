@@ -37,9 +37,6 @@ function AdminLogin() {
 
         setLoading(true);
 
-        const adminEmail = "admin@shopkart.com";
-        const adminPassword = "Admin@12345";
-
         const normalizedEmail = email.trim().toLowerCase();
 
         try {
@@ -51,35 +48,28 @@ function AdminLogin() {
 
             const data = await response.json();
 
-            if (response.ok && data.token) {
+            if (response.ok && data.token && data.user?.role === "admin") {
                 localStorage.setItem("adminLoggedIn", "true");
                 localStorage.setItem("adminAccess", "admin");
                 localStorage.setItem("shopkartAdminToken", data.token);
-                localStorage.setItem("shopkartToken", data.token);
                 localStorage.setItem("adminUser", JSON.stringify(data.user || { email: normalizedEmail, role: "admin" }));
+                window.dispatchEvent(new Event("shopkartAdminAuthChanged"));
                 navigate("/admin");
                 return;
-            } else if (response.status === 400 || response.status === 401) {
+            } else if (response.ok && data.user?.role !== "admin") {
+                setError("Access denied. Administrator credentials are required.");
+                setLoading(false);
+                return;
+            } else {
                 setError(data.message || "Invalid admin email or password.");
                 setLoading(false);
                 return;
             }
         } catch {
-            // Network fallback for offline local testing
-        }
-
-        if (
-            normalizedEmail === adminEmail &&
-            password === adminPassword
-        ) {
-            localStorage.setItem("adminLoggedIn", "true");
-            localStorage.setItem("adminAccess", "admin");
-            navigate("/admin");
+            setError("Unable to reach ShopKart server. Please ensure the backend is running.");
+            setLoading(false);
             return;
         }
-
-        setError("Invalid admin email or password.");
-        setLoading(false);
     };
 
 

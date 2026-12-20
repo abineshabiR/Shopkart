@@ -2701,40 +2701,6 @@ html, body {
 }
 
 @media (max-width: 992px) {
-    .admin-sidebar {
-        width: 270px;
-        left: -290px;
-        transition: left 0.25s cubic-bezier(0.16, 1, 0.3, 1);
-        z-index: 1100;
-        box-shadow: none;
-    }
-
-    .admin-sidebar.open {
-        left: 0;
-        box-shadow: 0 20px 45px rgba(0, 0, 0, 0.4);
-    }
-
-    .admin-sidebar-close-btn {
-        display: flex;
-    }
-
-    .admin-main {
-        margin-left: 0;
-        width: 100%;
-    }
-
-    .admin-mobile-menu-btn {
-        display: inline-flex;
-    }
-
-    .admin-header {
-        padding: 12px 18px;
-    }
-
-    .admin-content {
-        padding: 20px 16px 35px;
-    }
-
     .admin-dashboard-grid {
         grid-template-columns: 1fr;
     }

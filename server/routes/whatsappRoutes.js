@@ -4,16 +4,17 @@ const {
     sendWhatsAppMessage,
     sendOtpWhatsApp,
 } = require("../services/whatsappService");
+const { verifyToken, requireAdmin } = require("../middleware/authMiddleware");
 
 const router = express.Router();
 
-// Development status endpoint. Do not expose this API publicly without authentication.
+// WhatsApp session readiness flags (no credentials or phone numbers exposed)
 router.get("/status", (req, res) => {
     res.json({ success: true, whatsapp: getWhatsAppStatus() });
 });
 
-// Manual test endpoint for local development only. Restrict/remove before deployment.
-router.post("/test-message", async (req, res) => {
+// Admin-only direct WhatsApp message endpoint
+router.post("/test-message", verifyToken, requireAdmin, async (req, res) => {
     try {
         const phoneNumber = String(req.body?.phoneNumber ?? "").trim();
         const message = String(req.body?.message ?? "ShopKart WhatsApp test message.").trim();
@@ -28,8 +29,8 @@ router.post("/test-message", async (req, res) => {
     }
 });
 
-// Direct OTP delivery endpoint via WhatsApp
-router.post("/send-otp", async (req, res) => {
+// Admin-only direct OTP delivery endpoint via WhatsApp
+router.post("/send-otp", verifyToken, requireAdmin, async (req, res) => {
     try {
         const { phone, otp, purpose, name } = req.body || {};
         if (!phone || !otp) {

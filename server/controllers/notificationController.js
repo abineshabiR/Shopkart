@@ -1,23 +1,12 @@
 const mongoose = require("mongoose");
 const ProductNotification = require("../models/ProductNotification");
 const Notification = require("../models/Notification");
+const { emitNotificationCreated, emitNotificationRead } = require("../services/supportSocketService");
 
 function getLimit(value, fallback = 50, maximum = 200) {
     const parsed = Number(value ?? fallback);
     if (!Number.isFinite(parsed)) return fallback;
     return Math.min(Math.max(Math.floor(parsed), 1), maximum);
-}
-
-function requireRecipientId(value, res) {
-    const recipientId = String(value ?? "").trim();
-    if (!recipientId) {
-        res.status(400).json({
-            success: false,
-            message: "recipientId is required",
-        });
-        return null;
-    }
-    return recipientId;
 }
 
 /* ============================================================
@@ -219,6 +208,8 @@ exports.createNotification = async (req, res) => {
             metadata: req.body.metadata && typeof req.body.metadata === "object" ? req.body.metadata : {},
         });
 
+        emitNotificationCreated(notification);
+
         return res.status(201).json({ success: true, notification });
     } catch (error) {
         if (error?.code === 11000 && req.body.eventKey) {
@@ -257,6 +248,11 @@ exports.markNotificationRead = async (req, res) => {
         if (!notification) {
             return res.status(404).json({ success: false, message: "Notification not found" });
         }
+        emitNotificationRead({
+            recipientId: req.user.role === "admin" ? "admin" : String(req.user.id || req.user._id || ""),
+            recipientRole: req.user.role === "admin" ? "admin" : "user",
+            notificationId: notifId,
+        });
         return res.json({ success: true, notification });
     } catch (error) {
         console.error("Unable to mark notification as read:", error);
@@ -280,6 +276,11 @@ exports.markAllNotificationsRead = async (req, res) => {
             },
             { $set: { read: true, isRead: true } }
         );
+        emitNotificationRead({
+            recipientId: req.user.role === "admin" ? "admin" : String(req.user.id || req.user._id || ""),
+            recipientRole: req.user.role === "admin" ? "admin" : "user",
+            all: true,
+        });
         return res.json({ success: true, modifiedCount: result.modifiedCount ?? result.nModified ?? 0 });
     } catch (error) {
         console.error("Unable to mark all notifications as read:", error);
@@ -295,6 +296,11 @@ exports.clearNotifications = async (req, res) => {
 
         const recipientQuery = buildRecipientQuery(req.user);
         const result = await Notification.deleteMany(recipientQuery);
+        emitNotificationRead({
+            recipientId: req.user.role === "admin" ? "admin" : String(req.user.id || req.user._id || ""),
+            recipientRole: req.user.role === "admin" ? "admin" : "user",
+            cleared: true,
+        });
         return res.json({ success: true, deletedCount: result.deletedCount ?? 0 });
     } catch (error) {
         console.error("Unable to clear notifications:", error);

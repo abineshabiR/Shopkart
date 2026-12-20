@@ -13,9 +13,11 @@ const couponRoutes = require("./routes/couponRoutes");
 const notificationRoutes = require("./routes/notificationRoutes");
 const whatsappRoutes = require("./routes/whatsappRoutes");
 const orderRoutes = require("./routes/orderRoutes");
+const paymentRoutes = require("./routes/paymentRoutes");
 const addressRoutes = require("./routes/addressRoutes");
 const supportRoutes = require("./routes/supportRoutes");
 const { startWhatsApp, stopWhatsApp } = require("./services/whatsappService");
+const { initSupportSocket } = require("./services/supportSocketService");
 
 const app = express();
 
@@ -39,8 +41,8 @@ const isAllowedOrigin = (origin) => {
     if (localNetworkRegex.test(origin)) {
         return true;
     }
-    // In development (when CLIENT_URL is not explicitly configured), allow the origin
-    if (!process.env.CLIENT_URL) {
+    // In development only (when CLIENT_URL is not explicitly configured), allow the origin
+    if (!process.env.CLIENT_URL && process.env.NODE_ENV !== "production") {
         return true;
     }
     return false;
@@ -66,6 +68,7 @@ app.use("/api/coupons", couponRoutes);
 app.use("/api/notifications", notificationRoutes);
 app.use("/api/whatsapp", whatsappRoutes);
 app.use("/api/orders", orderRoutes);
+app.use("/api/payments", paymentRoutes);
 app.use("/api/addresses", addressRoutes);
 app.use("/api/support", supportRoutes);
 
@@ -82,9 +85,28 @@ app.get("/health", (req, res) => {
     });
 });
 
+app.use("/api", (req, res) => {
+    res.status(404).json({ success: false, message: "API endpoint not found" });
+});
+
 app.use((err, req, res, next) => {
     console.error("Server Error:", err);
-    res.status(500).json({ success: false, message: "Internal server error" });
+    if (err.type === "entity.parse.failed" || err instanceof SyntaxError) {
+        return res.status(400).json({ success: false, message: "Invalid JSON payload" });
+    }
+    if (err.name === "CastError") {
+        return res.status(400).json({ success: false, message: "Invalid identifier format" });
+    }
+    if (err.name === "ValidationError") {
+        return res.status(400).json({ success: false, message: err.message });
+    }
+    if (typeof err.message === "string" && err.message.startsWith("CORS")) {
+        return res.status(403).json({ success: false, message: err.message });
+    }
+    return res.status(err.statusCode || err.status || 500).json({
+        success: false,
+        message: err.statusCode && err.statusCode < 500 ? err.message : "Internal server error"
+    });
 });
 
 const PORT = process.env.PORT || 5000;
@@ -103,6 +125,9 @@ const server = app.listen(PORT, "0.0.0.0", () => {
         console.error("WhatsApp startup failed; API server will remain available:", error.message);
     });
 });
+
+// Initialize Socket.IO for real-time customer support chat synchronization
+initSupportSocket(server, isAllowedOrigin);
 
 const gracefulShutdown = async () => {
     console.log("\nShutting down ShopKart server...");
@@ -126,4 +151,7 @@ const gracefulShutdown = async () => {
 
 process.on("SIGINT", gracefulShutdown);
 process.on("SIGTERM", gracefulShutdown);
+process.on("unhandledRejection", (reason) => {
+    console.error("Unhandled Promise Rejection:", reason instanceof Error ? reason.stack || reason.message : reason);
+});
 

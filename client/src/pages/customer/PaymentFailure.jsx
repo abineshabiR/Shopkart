@@ -13,7 +13,11 @@ export default function PaymentFailure() {
     const orderId = state.orderId || state.orderData?.orderId || "SK_REF";
     const attemptedAmount = Number(state.attemptedAmount || state.orderData?.totalAmount || 0);
     const paymentMethod = state.paymentMethod || "Online Payment";
-    const errorReason = state.errorReason || "The transaction was declined by the simulated gateway or bank server.";
+    const outcomeStatus = state.status || "Failed";
+    const isCancelled = outcomeStatus === "Cancelled";
+    const errorReason = state.errorReason || (isCancelled ? "You cancelled the payment before authorization." : "The transaction was declined by the gateway or bank server.");
+    const transactionId = state.transactionId || "";
+    const paymentId = state.paymentId || "";
     const isSimulated = state.simulated !== false;
     const formattedDate = new Date().toLocaleString("en-IN", {
         dateStyle: "medium",
@@ -21,17 +25,23 @@ export default function PaymentFailure() {
     });
 
     const handleRetryPayment = () => {
-        // Guard against retrying an order that is already paid
+        // Guard against retrying an order that is already paid (account-scoped)
         try {
+            const savedUser = JSON.parse(localStorage.getItem("shopkartUser") || "null");
+            const currentEmail = String(savedUser?.email || "").trim().toLowerCase();
             const localOrders = JSON.parse(localStorage.getItem("shopkartOrders") || "[]");
-            const existingPaid = localOrders.find(
-                (o) => (o.orderId === orderId || o.id === orderId) && o.paymentStatus === "Paid"
-            );
+            const existingPaid = localOrders.find((o) => {
+                if ((o.orderId !== orderId && o.id !== orderId) || o.paymentStatus !== "Paid") return false;
+                const ordEmail = String(o?.customer?.email || o?.customerEmail || o?.email || "").trim().toLowerCase();
+                return currentEmail ? ordEmail === currentEmail : !ordEmail;
+            });
             if (existingPaid) {
                 navigate(`/order-success/${orderId}`, { replace: true });
                 return;
             }
-        } catch {}
+        } catch (err) {
+            console.warn("Local order check error:", err);
+        }
 
         // Return to payment form with preserved checkout information
         navigate("/payment", {
@@ -53,9 +63,11 @@ export default function PaymentFailure() {
                         <AlertCircle size={42} />
                     </div>
 
-                    <h1>Payment Failed</h1>
+                    <h1>{isCancelled ? "Payment Cancelled" : "Payment Failed"}</h1>
                     <p className="subtitle">
-                        We could not process your transaction. No funds were debited from your account.
+                        {isCancelled
+                            ? "Your payment was cancelled safely. No funds were charged."
+                            : "We could not process your transaction. No funds were debited from your account."}
                     </p>
 
                     {/* Failure Reason */}
@@ -93,8 +105,16 @@ export default function PaymentFailure() {
 
                         <div className="receipt-row">
                             <span className="receipt-label">Payment Status</span>
-                            <span className="receipt-status-pill failed">Failed</span>
+                            <span className="receipt-status-pill failed">{outcomeStatus}</span>
                         </div>
+                        {(paymentId || transactionId) && (
+                            <div className="receipt-row">
+                                <span className="receipt-label">Reference ID</span>
+                                <span className="receipt-value" style={{ fontFamily: "monospace" }}>
+                                    {transactionId || paymentId}
+                                </span>
+                            </div>
+                        )}
 
                         <div className="receipt-row">
                             <span className="receipt-label">Date & Time</span>

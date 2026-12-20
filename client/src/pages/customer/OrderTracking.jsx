@@ -23,8 +23,15 @@ import {
 import CustomerHeader from "./CustomerHeader";
 import API_BASE_URL from "../../config/api";
 import { downloadOrderInvoice, getInvoiceDirectUrl } from "../../utils/invoiceDownloader";
+import { getRoleAuthToken } from "../../services/socketClient";
 import {
-    createAdminSupportAlert
+    createAdminSupportAlert,
+    fetchChatHistory,
+    getChatMessages,
+    sendCustomerMessage,
+    requestShopKartAiReply,
+    subscribeToRealtimeChat,
+    subscribeToChat,
 } from "../../services/customerServiceChat";
 import "./OrderTracking.css";
 import "./HomeFooter.css";
@@ -155,16 +162,30 @@ function OrderTracking() {
 
         let localOrder = null;
         try {
+            const savedUser = JSON.parse(localStorage.getItem("shopkartUser") || "null");
+            const currentEmail = String(savedUser?.email || "").trim().toLowerCase();
             const savedOrders = JSON.parse(localStorage.getItem("shopkartOrders") || "[]");
-            localOrder = savedOrders.find((o) => String(o.orderId || o.id || o._id) === String(orderId));
-        } catch {}
+            localOrder = savedOrders.find((o) => {
+                if (String(o.orderId || o.id || o._id) !== String(orderId)) return false;
+                const ordEmail = String(o?.customer?.email || o?.customerEmail || o?.email || "").trim().toLowerCase();
+                return currentEmail ? ordEmail === currentEmail : !ordEmail;
+            });
+        } catch (parseErr) {
+            console.warn("Local order cache parse warning:", parseErr);
+        }
 
-        const token = localStorage.getItem("shopkartToken");
+        const token = getRoleAuthToken("customer");
         if (token && orderId) {
             try {
                 const res = await fetch(`${API_BASE_URL}/api/orders/${encodeURIComponent(orderId)}`, {
                     headers: { Authorization: `Bearer ${token}` }
                 });
+
+                if (res.status === 403) {
+                    setError("Access denied. You can only view orders belonging to your account.");
+                    setLoading(false);
+                    return;
+                }
 
                 if (res.ok) {
                     const data = await res.json();
@@ -190,17 +211,25 @@ function OrderTracking() {
     };
 
     useEffect(() => {
-        fetchOrder();
+        const initTimer = setTimeout(() => {
+            void fetchOrder();
+        }, 0);
         window.addEventListener("shopkart-orders-updated", fetchOrder);
-        return () => window.removeEventListener("shopkart-orders-updated", fetchOrder);
+        return () => {
+            clearTimeout(initTimer);
+            window.removeEventListener("shopkart-orders-updated", fetchOrder);
+        };
     }, [orderId]);
 
-    // Load persistent chat messages
+    // Load persistent chat messages from cache + MongoDB and subscribe to real-time updates
     useEffect(() => {
         if (!orderId) return;
         const key = `shopkartCustomerChats_${orderId}`;
-        try {
-            const saved = JSON.parse(localStorage.getItem(key) || "[]");
+        let active = true;
+
+        const initTimer = setTimeout(() => {
+            if (!active) return;
+            const saved = getChatMessages(key);
             if (saved.length > 0) {
                 setChatMessages(saved);
             } else {
@@ -213,68 +242,79 @@ function OrderTracking() {
                     }
                 ]);
             }
-        } catch {
-            setChatMessages([]);
-        }
+        }, 0);
+
+        fetchChatHistory(key, { role: "customer", limit: 50 }).then((res) => {
+            if (!active) return;
+            if (res.ok && res.messages.length > 0) {
+                setChatMessages(res.messages);
+            }
+        });
+
+        const unsubLocal = subscribeToChat(key, (updated) => {
+            if (active && updated.length > 0) setChatMessages(updated);
+        });
+        const unsubRealtime = subscribeToRealtimeChat(key, {
+            role: "customer",
+            onMessagesUpdated: (updated) => {
+                if (active && updated.length > 0) setChatMessages(updated);
+            },
+        });
+
+        return () => {
+            active = false;
+            clearTimeout(initTimer);
+            unsubLocal();
+            unsubRealtime();
+        };
     }, [orderId]);
 
-    // Send chat message
-    const handleSendChatMessage = (e) => {
+    // Send chat message (persisted to MongoDB + AI reply)
+    const handleSendChatMessage = async (e) => {
         e.preventDefault();
         const text = chatInput.trim();
         if (!text || !orderId) return;
 
-        const customerMsg = {
-            id: `cust-${Date.now()}`,
-            sender: "customer",
-            message: text,
-            createdAt: new Date().toISOString()
-        };
-
-        const updated = [...chatMessages, customerMsg];
-        setChatMessages(updated);
         setChatInput("");
-
         const key = `shopkartCustomerChats_${orderId}`;
-        localStorage.setItem(key, JSON.stringify(updated));
 
-        // Assistant auto-reply
-        setTimeout(() => {
-            let replyText = `Your current order status is "${order?.orderStatus || 'Processing'}".`;
-            const lower = text.toLowerCase();
+        const customerMsg = sendCustomerMessage({
+            chatKey: key,
+            message: text,
+            orderId,
+            customerName: order?.customer?.name || "Customer",
+            customerEmail: order?.customer?.email || "",
+        });
 
-            if (lower.includes("where") || lower.includes("location") || lower.includes("track")) {
-                replyText = order?.trackingLocation
-                    ? `Your package was last scanned at: ${order.trackingLocation}.`
-                    : `Your package is undergoing sorting at our primary regional fulfilment centre.`;
-            } else if (lower.includes("cancel")) {
-                replyText = ["Order Placed", "Confirmed", "Processing", "Packed"].includes(order?.orderStatus)
-                    ? `You can cancel this order before dispatch using the "Cancel Order" button under Order Actions.`
-                    : `Orders that have already shipped cannot be cancelled directly. You can request a return after delivery.`;
-            } else if (lower.includes("invoice") || lower.includes("bill") || lower.includes("receipt")) {
-                replyText = `You can download your verified PDF tax invoice anytime using the "Download Tax Invoice" button on this page.`;
-            } else if (lower.includes("human") || lower.includes("agent") || lower.includes("admin")) {
-                replyText = `I have alerted the ShopKart live support queue. Our support executive will follow up with your registered contact details.`;
-                createAdminSupportAlert({
-                    chatKey: key,
-                    orderId,
-                    customerName: order?.customer?.name || "Customer",
-                    customerEmail: order?.customer?.email || "",
-                    message: `Customer requested live support for Order #${orderId}: "${text}"`
-                });
+        if (customerMsg) {
+            setChatMessages((prev) => [...prev, customerMsg]);
+            if (customerMsg.deliveryPromise) {
+                await customerMsg.deliveryPromise;
             }
+        }
 
-            const aiMsg = {
-                id: `ai-${Date.now()}`,
-                sender: "ai",
-                message: replyText,
-                createdAt: new Date().toISOString()
-            };
+        if (/\b(human|agent|admin|representative|executive|manager)\b/i.test(text)) {
+            createAdminSupportAlert({
+                chatKey: key,
+                orderId,
+                customerName: order?.customer?.name || "Customer",
+                customerEmail: order?.customer?.email || "",
+                message: `Customer requested live support for Order #${orderId}: "${text}"`
+            });
+        }
 
-            const withAi = [...updated, aiMsg];
-            setChatMessages(withAi);
-            localStorage.setItem(key, JSON.stringify(withAi));
-        }, 600);
+        await requestShopKartAiReply({
+            chatKey: key,
+            message: text,
+            orderId,
+            order,
+            requestMsgId: customerMsg?.id || "",
+        });
+
+        const latest = getChatMessages(key);
+        if (latest.length > 0) {
+            setChatMessages(latest);
+        }
     };
 
     // Cancellation Action
@@ -286,7 +326,7 @@ function OrderTracking() {
         setCancelError("");
 
         const targetId = order.orderId;
-        const token = localStorage.getItem("shopkartToken");
+        const token = getRoleAuthToken("customer");
 
         if (token) {
             try {
@@ -331,7 +371,9 @@ function OrderTracking() {
             });
             localStorage.setItem("shopkartOrders", JSON.stringify(updated));
             window.dispatchEvent(new Event("shopkart-orders-updated"));
-        } catch {}
+        } catch {
+            // ignore storage errors
+        }
 
         setOrder((prev) => ({
             ...prev,
@@ -361,7 +403,7 @@ function OrderTracking() {
         setReturnError("");
 
         const targetId = order.orderId;
-        const token = localStorage.getItem("shopkartToken");
+        const token = getRoleAuthToken("customer");
         let requestId = `${returnType === "Replacement" ? "REP" : "RET"}-${Date.now().toString().slice(-6)}`;
 
         if (token) {
@@ -405,7 +447,9 @@ function OrderTracking() {
                 createdAt: new Date().toISOString()
             });
             localStorage.setItem(reqKey, JSON.stringify(existing));
-        } catch {}
+        } catch {
+            // ignore storage errors
+        }
 
         setSubmittingReturn(false);
         setShowReturnModal(false);

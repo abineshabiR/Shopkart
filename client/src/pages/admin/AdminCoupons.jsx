@@ -18,6 +18,7 @@ import {
     ToggleRight
 } from "lucide-react";
 import API_BASE_URL from "../../config/api";
+import { getAdminAuthHeader } from "../../utils_admin";
 
 const emptyCoupon = {
     code: "",
@@ -231,20 +232,16 @@ function AdminCoupons() {
                 // Update
                 const res = await fetch(`${API_BASE_URL}/api/coupons/${editingId}`, {
                     method: "PUT",
-                    headers: { "Content-Type": "application/json" },
+                    headers: { "Content-Type": "application/json", ...getAdminAuthHeader() },
                     body: JSON.stringify(payload),
                 });
-                const data = await res.json();
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    throw new Error(data.message || `Server returned ${res.status} while updating coupon`);
+                }
                 if (data.success && data.coupon) {
                     const updatedList = coupons.map((c) =>
                         (c.id === editingId || c._id === editingId) ? { ...c, ...data.coupon, id: data.coupon._id || editingId } : c
-                    );
-                    setCoupons(updatedList);
-                    localStorage.setItem("shopkartCoupons", JSON.stringify(updatedList));
-                } else {
-                    // Update in local state
-                    const updatedList = coupons.map((c) =>
-                        (c.id === editingId || c._id === editingId) ? { ...c, ...payload } : c
                     );
                     setCoupons(updatedList);
                     localStorage.setItem("shopkartCoupons", JSON.stringify(updatedList));
@@ -254,10 +251,13 @@ function AdminCoupons() {
                 // Create
                 const res = await fetch(`${API_BASE_URL}/api/coupons`, {
                     method: "POST",
-                    headers: { "Content-Type": "application/json" },
+                    headers: { "Content-Type": "application/json", ...getAdminAuthHeader() },
                     body: JSON.stringify(payload),
                 });
-                const data = await res.json();
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    throw new Error(data.message || `Server returned ${res.status} while creating coupon`);
+                }
                 const newCoupon = (data.success && data.coupon)
                     ? { ...data.coupon, id: data.coupon._id }
                     : { ...payload, id: `coupon-${Date.now()}`, usedCount: 0, createdAt: new Date().toISOString() };
@@ -275,7 +275,7 @@ function AdminCoupons() {
             setTimeout(() => setFeedback(null), 4000);
         } catch (err) {
             console.error("Save coupon error:", err);
-            setFeedback({ type: "error", message: "Failed to save coupon to server. Saved locally." });
+            setFeedback({ type: "error", message: err.message || "Failed to save coupon to server." });
         } finally {
             setIsSubmitting(false);
         }
@@ -304,13 +304,19 @@ function AdminCoupons() {
         const newStatus = coupon.status === "Active" ? "Inactive" : "Active";
 
         try {
-            fetch(`${API_BASE_URL}/api/coupons/${id}`, {
+            const res = await fetch(`${API_BASE_URL}/api/coupons/${id}`, {
                 method: "PUT",
-                headers: { "Content-Type": "application/json" },
+                headers: { "Content-Type": "application/json", ...getAdminAuthHeader() },
                 body: JSON.stringify({ status: newStatus, active: newStatus === "Active" }),
-            }).catch(() => {});
-        } catch {
-            // fallback
+            });
+            if (!res.ok) {
+                const errData = await res.json().catch(() => ({}));
+                setFeedback({ type: "error", message: errData.message || `Failed to update coupon "${coupon.code}".` });
+                return;
+            }
+        } catch (err) {
+            setFeedback({ type: "error", message: err.message || `Network error updating coupon "${coupon.code}".` });
+            return;
         }
 
         const updated = coupons.map((c) =>
@@ -332,11 +338,20 @@ function AdminCoupons() {
         const { id, code } = deleteModal;
 
         try {
-            await fetch(`${API_BASE_URL}/api/coupons/${id}`, {
+            const res = await fetch(`${API_BASE_URL}/api/coupons/${id}`, {
                 method: "DELETE",
+                headers: { ...getAdminAuthHeader() },
             });
+            if (!res.ok && res.status !== 404) {
+                const errData = await res.json().catch(() => ({}));
+                setDeleteModal(null);
+                setFeedback({ type: "error", message: errData.message || `Failed to delete coupon "${code}".` });
+                return;
+            }
         } catch (err) {
-            console.warn("Backend coupon deletion fallback:", err);
+            setDeleteModal(null);
+            setFeedback({ type: "error", message: err.message || `Network error deleting coupon "${code}".` });
+            return;
         }
 
         const updated = coupons.filter((c) => c.id !== id && c._id !== id);

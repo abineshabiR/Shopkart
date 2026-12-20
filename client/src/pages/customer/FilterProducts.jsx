@@ -158,67 +158,14 @@ function FilterProducts() {
 
 
     /* =========================================================
-       NOTIFICATIONS
-    ========================================================= */
-
-    useEffect(() => {
-
-        const updateUnreadCount = () => {
-
-            const notifications =
-                getCustomerNotifications();
-
-
-            setUnreadNotifications(
-                notifications.filter(
-                    (notification) =>
-                        !notification.read
-                ).length
-            );
-        };
-
-
-        updateUnreadCount();
-
-
-        window.addEventListener(
-            "shopkart-customer-notifications-updated",
-            updateUnreadCount
-        );
-
-
-        window.addEventListener(
-            "storage",
-            updateUnreadCount
-        );
-
-
-        return () => {
-
-            window.removeEventListener(
-                "shopkart-customer-notifications-updated",
-                updateUnreadCount
-            );
-
-
-            window.removeEventListener(
-                "storage",
-                updateUnreadCount
-            );
-        };
-
-    }, []);
-
-
-    /* =========================================================
        URL SEARCH UPDATE
     ========================================================= */
 
-    useEffect(() => {
-
+    const [prevUrlQuery, setPrevUrlQuery] = useState(queryFromUrl);
+    if (queryFromUrl !== prevUrlQuery) {
+        setPrevUrlQuery(queryFromUrl);
         setSearch(queryFromUrl);
-
-    }, [queryFromUrl]);
+    }
 
 
     /* =========================================================

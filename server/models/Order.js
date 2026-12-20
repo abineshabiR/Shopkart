@@ -129,6 +129,15 @@ const orderSchema = new mongoose.Schema(
             enum: ["Pending", "Paid", "Failed", "Refunded"],
             default: "Pending",
         },
+        paymentId: {
+            type: String,
+            default: "",
+            index: true,
+        },
+        transactionId: {
+            type: String,
+            default: "",
+        },
         orderStatus: {
             type: String,
             enum: [

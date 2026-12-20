@@ -37,6 +37,7 @@ import API_BASE_URL from "../../config/api";
 import { getCustomerWishlist } from "../../utils/userStorage";
 import { clearProductsCache } from "../../api/products";
 import { downloadOrderInvoice, getInvoiceDirectUrl } from "../../utils/invoiceDownloader";
+import { getRoleAuthToken } from "../../services/socketClient";
 import "./Account.css";
 import "./HomeFooter.css";
 
@@ -224,12 +225,17 @@ function Account() {
             }
         }
 
-        // Communication preferences
-        const savedPreferences = localStorage.getItem("shopkartCommunicationPreferences");
+        // Communication preferences (account-scoped)
+        const prefsKey = currentEmail
+            ? `shopkartCommunicationPreferences_${encodeURIComponent(currentEmail)}`
+            : "shopkartCommunicationPreferences_guest";
+        const savedPreferences = localStorage.getItem(prefsKey);
         if (savedPreferences) {
             try {
                 setPreferences(JSON.parse(savedPreferences));
-            } catch {}
+            } catch {
+                // ignore malformed JSON
+            }
         }
 
         // Two-factor preference
@@ -250,12 +256,17 @@ function Account() {
         syncWishlist();
         window.addEventListener("shopkartWishlistChanged", syncWishlist);
 
-        // Load cached addresses
-        const savedAddresses = localStorage.getItem("shopkartDeliveryAddresses");
+        // Load cached addresses (account-scoped)
+        const addrKey = currentEmail
+            ? `shopkartDeliveryAddresses_${encodeURIComponent(currentEmail)}`
+            : "shopkartDeliveryAddresses_guest";
+        const savedAddresses = localStorage.getItem(addrKey);
         if (savedAddresses) {
             try {
                 setAddresses(JSON.parse(savedAddresses));
-            } catch {}
+            } catch {
+                // ignore malformed JSON
+            }
         }
 
         // Load cached orders
@@ -276,15 +287,22 @@ function Account() {
                     setOrders(normalized);
                     userOrdersList = normalized;
                 }
-            } catch {}
+            } catch {
+                // ignore malformed JSON
+            }
         }
 
-        // Support tickets
-        const savedTickets = localStorage.getItem("shopkartSupportTickets");
+        // Support tickets (account-scoped)
+        const ticketsKey = currentEmail
+            ? `shopkartSupportTickets_${encodeURIComponent(currentEmail)}`
+            : "shopkartSupportTickets_guest";
+        const savedTickets = localStorage.getItem(ticketsKey);
         if (savedTickets) {
             try {
                 setSupportTickets(JSON.parse(savedTickets));
-            } catch {}
+            } catch {
+                // ignore malformed JSON
+            }
         }
 
         // Reward Coins calculation from orders or localStorage
@@ -339,7 +357,7 @@ function Account() {
         });
 
         // Fetch real saved addresses and real orders from MongoDB API
-        const token = localStorage.getItem("shopkartToken");
+        const token = getRoleAuthToken("customer");
         if (token) {
             // Addresses
             fetch(`${API_BASE_URL}/api/addresses`, {
@@ -364,7 +382,10 @@ function Account() {
                             isDefaultBilling: Boolean(addr.isDefaultBilling)
                         }));
                         setAddresses(normalizedAddrs);
-                        localStorage.setItem("shopkartDeliveryAddresses", JSON.stringify(normalizedAddrs));
+                        const addrKey = currentEmail
+                            ? `shopkartDeliveryAddresses_${encodeURIComponent(currentEmail)}`
+                            : "shopkartDeliveryAddresses_guest";
+                        localStorage.setItem(addrKey, JSON.stringify(normalizedAddrs));
                     }
                 })
                 .catch(() => {});
@@ -376,9 +397,14 @@ function Account() {
             })
                 .then((res) => (res.ok ? res.json() : null))
                 .then((data) => {
-                    if (Array.isArray(data?.orders) && data.orders.length > 0) {
+                    if (Array.isArray(data?.orders)) {
                         const normalizedOrders = data.orders.map(normalizeOrder);
                         setOrders(normalizedOrders);
+                        try {
+                            localStorage.setItem("shopkartOrders", JSON.stringify(normalizedOrders));
+                        } catch {
+                            // ignore storage write errors
+                        }
                     }
                 })
                 .catch(() => {})
@@ -450,10 +476,9 @@ function Account() {
             }
         }
 
-        // Local dual persistence
-        const profileKey = currentEmail ? `shopkartProfile_${encodeURIComponent(currentEmail)}` : "shopkartProfile";
+        // Local persistence (account-scoped)
+        const profileKey = currentEmail ? `shopkartProfile_${encodeURIComponent(currentEmail)}` : "shopkartProfile_guest";
         localStorage.setItem(profileKey, JSON.stringify(profile));
-        localStorage.setItem("shopkartProfile", JSON.stringify(profile));
 
         if (currentUser) {
             const updatedUser = {
@@ -486,7 +511,15 @@ function Account() {
             [prefName]: !preferences[prefName]
         };
         setPreferences(updated);
-        localStorage.setItem("shopkartCommunicationPreferences", JSON.stringify(updated));
+        let emailKey = "guest";
+        try {
+            const u = JSON.parse(localStorage.getItem("shopkartUser") || "null");
+            const em = String(u?.email || profile?.email || "").trim().toLowerCase();
+            if (em) emailKey = encodeURIComponent(em);
+        } catch {
+            // ignore parse errors
+        }
+        localStorage.setItem(`shopkartCommunicationPreferences_${emailKey}`, JSON.stringify(updated));
     };
 
     // -------------------------------------------------------------
@@ -530,7 +563,9 @@ function Account() {
 
         const updated = addresses.filter((a) => (a.id || a._id) !== addressId);
         setAddresses(updated);
-        localStorage.setItem("shopkartDeliveryAddresses", JSON.stringify(updated));
+        const addrEmail = String(profile?.email || "").trim().toLowerCase();
+        const addrKey = addrEmail ? `shopkartDeliveryAddresses_${encodeURIComponent(addrEmail)}` : "shopkartDeliveryAddresses_guest";
+        localStorage.setItem(addrKey, JSON.stringify(updated));
     };
 
     const handleSetDefaultAddress = async (addressId) => {
@@ -555,7 +590,9 @@ function Account() {
             isDefaultShipping: (a.id || a._id) === addressId
         }));
         setAddresses(updated);
-        localStorage.setItem("shopkartDeliveryAddresses", JSON.stringify(updated));
+        const addrEmail = String(profile?.email || "").trim().toLowerCase();
+        const addrKey = addrEmail ? `shopkartDeliveryAddresses_${encodeURIComponent(addrEmail)}` : "shopkartDeliveryAddresses_guest";
+        localStorage.setItem(addrKey, JSON.stringify(updated));
     };
 
     const handleAddressSubmit = async (e) => {
@@ -640,7 +677,9 @@ function Account() {
         }
 
         setAddresses(updatedAddresses);
-        localStorage.setItem("shopkartDeliveryAddresses", JSON.stringify(updatedAddresses));
+        const addrEmail = String(profile?.email || "").trim().toLowerCase();
+        const addrKey = addrEmail ? `shopkartDeliveryAddresses_${encodeURIComponent(addrEmail)}` : "shopkartDeliveryAddresses_guest";
+        localStorage.setItem(addrKey, JSON.stringify(updatedAddresses));
         setAddressSaving(false);
         setShowAddressModal(false);
         setEditingAddressId(null);
@@ -769,6 +808,7 @@ function Account() {
         localStorage.removeItem("shopkartLoggedIn");
         localStorage.removeItem("shopkartUser");
         localStorage.removeItem("shopkartToken");
+        localStorage.removeItem("shopkartCustomerToken");
         localStorage.removeItem("shopkartNotifications");
         localStorage.removeItem("shopkartCustomerNotifications");
 
@@ -832,7 +872,6 @@ function Account() {
     // -------------------------------------------------------------
     const openTicketForm = (type = "", orderId = "", subject = "") => {
         setActiveSection("support");
-        setSelectedTicket(null);
         setTicketForm({
             type,
             orderId,
@@ -870,9 +909,10 @@ function Account() {
 
         const updated = [newTicket, ...supportTickets];
         setSupportTickets(updated);
-        localStorage.setItem("shopkartSupportTickets", JSON.stringify(updated));
+        const tktEmail = String(profile?.email || "").trim().toLowerCase();
+        const tktKey = tktEmail ? `shopkartSupportTickets_${encodeURIComponent(tktEmail)}` : "shopkartSupportTickets_guest";
+        localStorage.setItem(tktKey, JSON.stringify(updated));
         setShowTicketForm(false);
-        setSelectedTicket(newTicket);
         alert(`Support ticket #${newTicket.id} has been created successfully.`);
     };
 
@@ -2122,7 +2162,6 @@ function Account() {
                                             type="button"
                                             className="account-btn-secondary"
                                             onClick={() => {
-                                                setSelectedTicket(tkt);
                                                 alert(`Ticket #${tkt.id} details: ${tkt.description}`);
                                             }}
                                         >

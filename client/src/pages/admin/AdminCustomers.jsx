@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import API_BASE_URL from "../../config/api";
 import {
+    getAdminAuthHeader,
     getOrderAmount,
     getOrderId,
     readOrders,
@@ -81,7 +82,9 @@ function AdminCustomers() {
             setError("");
 
             // Asynchronously sync with MongoDB server
-            fetch(`${API_BASE_URL}/api/auth/customers`)
+            fetch(`${API_BASE_URL}/api/auth/customers`, {
+                headers: { ...getAdminAuthHeader() }
+            })
                 .then((res) => (res.ok ? res.json() : null))
                 .then((data) => {
                     const serverCustomers = Array.isArray(data?.customers)
@@ -392,32 +395,54 @@ function AdminCustomers() {
     };
 
     /*
-     * Execute confirmed status update
+     * Execute confirmed status update (persists to MongoDB + updates local cache)
      */
-    const handleConfirmStatusChange = () => {
+    const handleConfirmStatusChange = async () => {
         const { customer, targetStatus } = statusConfirmModal;
         if (!customer) return;
 
+        const targetId = customer._id || customer.id || customer.email;
+        try {
+            const res = await fetch(`${API_BASE_URL}/api/auth/customers/${encodeURIComponent(targetId)}/status`, {
+                method: "PATCH",
+                headers: {
+                    "Content-Type": "application/json",
+                    ...getAdminAuthHeader(),
+                },
+                body: JSON.stringify({ status: targetStatus }),
+            });
+            if (!res.ok) {
+                const errData = await res.json().catch(() => ({}));
+                setError(errData.message || `Failed to update customer status (${res.status}).`);
+                setStatusConfirmModal({ isOpen: false, customer: null, targetStatus: "Active" });
+                return;
+            }
+        } catch (err) {
+            setError(err.message || "Network error updating customer status.");
+            setStatusConfirmModal({ isOpen: false, customer: null, targetStatus: "Active" });
+            return;
+        }
+
         const updated = customers.map((item, index) => {
             const itemId =
-                item.id ||
                 item._id ||
+                item.id ||
                 item.email ||
                 index;
 
-            return String(itemId) === String(customer.id)
-                ? { ...item, status: targetStatus }
+            return String(itemId) === String(targetId) || String(item.id) === String(customer.id)
+                ? { ...item, status: targetStatus, accountStatus: targetStatus }
                 : item;
         });
 
         const exists = updated.some((item, index) => {
             const itemId =
-                item.id ||
                 item._id ||
+                item.id ||
                 item.email ||
                 index;
 
-            return String(itemId) === String(customer.id);
+            return String(itemId) === String(targetId) || String(item.id) === String(customer.id);
         });
 
         let finalCustomers = updated;
@@ -426,6 +451,7 @@ function AdminCustomers() {
                 ...updated,
                 {
                     id: customer.id,
+                    _id: customer._id,
                     name: customer.name || "Customer",
                     email: customer.email || "",
                     phone: customer.phone || "",
@@ -433,6 +459,7 @@ function AdminCustomers() {
                     city: customer.city || "",
                     pincode: customer.pincode || "",
                     status: targetStatus,
+                    accountStatus: targetStatus,
                 },
             ];
         }
@@ -441,10 +468,11 @@ function AdminCustomers() {
         localStorage.setItem("shopkartCustomers", JSON.stringify(finalCustomers));
         window.dispatchEvent(new Event("shopkart-customers-updated"));
 
-        if (selectedCustomer && String(selectedCustomer.id) === String(customer.id)) {
+        if (selectedCustomer && (String(selectedCustomer.id) === String(customer.id) || String(selectedCustomer._id) === String(customer._id))) {
             setSelectedCustomer({
                 ...selectedCustomer,
                 status: targetStatus,
+                accountStatus: targetStatus,
             });
         }
 

@@ -2,19 +2,28 @@
 
 # Dependencies
 node_modules/
+client/node_modules/
+server/node_modules/
 
 # Build & cache directories
 dist/
+client/dist/
 dist-ssr/
 build/
 .vite/
 .cache/
 coverage/
 
-# Environment files & secrets
+# Environment variables & secrets (CRITICAL)
 .env
 .env.*
+client/.env
+client/.env.*
+server/.env
+server/.env.*
 !.env.example
+!client/.env.example
+!server/.env.example
 *.pem
 *.key
 *.p12
@@ -41,6 +50,8 @@ Thumbs.db
 # WhatsApp session data & cache (personal credentials/session tokens)
 .wwebjs_auth/
 .wwebjs_cache/
+client/.wwebjs_auth/
+client/.wwebjs_cache/
 server/.wwebjs_auth/
 server/.wwebjs_cache/
 sessions/
@@ -49,6 +60,16 @@ tokens/
 # Generated customer tax invoices
 server/invoices/*.pdf
 !server/invoices/.gitkeep
+
+# Private database dumps & backups
+dump/
+backup/
+backups/
+*.dump
+*.bson
+*.archive
+*.sqlite
+*.db
 
 # Temporary & backup files
 *.bak

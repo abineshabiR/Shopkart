@@ -492,9 +492,23 @@ function Wishlist() {
     ========================================================= */
 
     const addToCart = (product) => {
+        const rawStock = typeof product?.stock === "object" && product?.stock !== null
+            ? (product.stock.quantity ?? product.stock.count ?? product.stock.stock)
+            : product?.stock;
+        const stockCount = rawStock !== undefined && rawStock !== null && rawStock !== "" ? Number(rawStock) : 999999;
+        if (product?.wishlistProductUnavailable || product?.inStock === false || product?.availability === "Out of stock" || stockCount <= 0) {
+            showToast("This product is currently out of stock or unavailable.", "error");
+            return;
+        }
+
         const currentCart = getCustomerCart();
         const pKey = getItemKey(product);
         const existingIndex = currentCart.findIndex((item) => getItemKey(item) === pKey);
+
+        if (existingIndex >= 0 && (Number(currentCart[existingIndex].quantity) || 1) >= stockCount) {
+            showToast(`Maximum available stock (${stockCount}) already in cart.`, "error");
+            return;
+        }
 
         let updatedCart;
         if (existingIndex >= 0) {

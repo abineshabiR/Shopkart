@@ -45,7 +45,7 @@ function buildVariantsForProduct(product) {
     const mainImg = product.image || (Array.isArray(product.images) ? product.images[0] : (Array.isArray(product.imageUrls) ? product.imageUrls[0] : ""));
 
     if (colors.length > 0 && storages.length > 0) {
-        const perVariantStock = Math.max(1, Math.floor(totalStock / (colors.length * storages.length))) || (totalStock > 0 ? 1 : 0);
+        const perVariantStock = totalStock > 0 ? Math.max(1, Math.floor(totalStock / (colors.length * storages.length))) : 0;
         colors.forEach((col) => {
             storages.forEach((stg) => {
                 const varColorImg = colorImages[col] || colorImages[col.toLowerCase()] || mainImg;
@@ -66,7 +66,7 @@ function buildVariantsForProduct(product) {
             });
         });
     } else if (colors.length > 0) {
-        const perVariantStock = Math.max(1, Math.floor(totalStock / colors.length)) || (totalStock > 0 ? 1 : 0);
+        const perVariantStock = totalStock > 0 ? Math.max(1, Math.floor(totalStock / colors.length)) : 0;
         colors.forEach((col) => {
             const varColorImg = colorImages[col] || colorImages[col.toLowerCase()] || mainImg;
             variants.push({
@@ -83,7 +83,7 @@ function buildVariantsForProduct(product) {
             });
         });
     } else if (storages.length > 0) {
-        const perVariantStock = Math.max(1, Math.floor(totalStock / storages.length)) || (totalStock > 0 ? 1 : 0);
+        const perVariantStock = totalStock > 0 ? Math.max(1, Math.floor(totalStock / storages.length)) : 0;
         storages.forEach((stg) => {
             const explicitPrice = storagePrices[stg] || storagePrices[stg.toLowerCase()];
             const varPrice = explicitPrice ? Number(explicitPrice) : basePrice;
@@ -444,6 +444,7 @@ exports.getProduct =
              * 1. MongoDB _id
              */
             if (
+                /^[0-9a-fA-F]{24}$/.test(id) &&
                 mongoose.Types.ObjectId.isValid(
                     id
                 )
@@ -579,12 +580,16 @@ exports.createProduct =
                 error
             );
 
+            const statusCode = (error.name === "ValidationError" || error.name === "CastError")
+                ? 400
+                : (error.code === 11000 ? 409 : 500);
 
-            return res.status(500).json(
+            return res.status(statusCode).json(
                 {
                     success: false,
 
                     message:
+                        error.message ||
                         "Failed to create product",
 
                     error:
@@ -640,7 +645,7 @@ exports.updateProduct =
             console.log("================================");
 
             let existing = null;
-            if (mongoose.Types.ObjectId.isValid(id)) {
+            if (/^[0-9a-fA-F]{24}$/.test(id) && mongoose.Types.ObjectId.isValid(id)) {
                 existing = await Product.findById(id);
             }
             if (!existing) {
@@ -725,14 +730,14 @@ exports.updateProduct =
                         // Distribute stock across variants
                         const perVar = Math.max(1, Math.floor(nextStock / existing.variants.length));
                         updateData.variants = existing.variants.map((v) => ({
-                            ...v,
+                            ...(typeof v.toObject === "function" ? v.toObject() : v),
                             stock: perVar,
                             inStock: true
                         }));
                     } else if (nextStock === 0) {
                         // All variants become 0
                         updateData.variants = existing.variants.map((v) => ({
-                            ...v,
+                            ...(typeof v.toObject === "function" ? v.toObject() : v),
                             stock: 0,
                             inStock: false
                         }));
@@ -754,6 +759,8 @@ exports.updateProduct =
                             returnDocument:
                                 "after",
                             runValidators:
+                                true,
+                            _skipProductNotificationHook:
                                 true
                         }
                     )
@@ -858,7 +865,11 @@ exports.updateProduct =
             );
 
 
-            return res.status(500).json(
+            const statusCode = (error.name === "ValidationError" || error.name === "CastError")
+                ? 400
+                : (error.code === 11000 ? 409 : 500);
+
+            return res.status(statusCode).json(
                 {
                     success: false,
 
@@ -899,6 +910,7 @@ exports.deleteProduct =
              * MongoDB _id
              */
             if (
+                /^[0-9a-fA-F]{24}$/.test(id) &&
                 mongoose.Types.ObjectId.isValid(
                     id
                 )

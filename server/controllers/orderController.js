@@ -4,7 +4,32 @@ const mongoose = require("mongoose");
 const Order = require("../models/Order");
 const Product = require("../models/Product");
 const User = require("../models/User");
+const Coupon = require("../models/Coupon");
 const Notification = require("../models/Notification");
+
+function getProductNumericStock(product) {
+    if (!product) return 0;
+    if (typeof product.stock === "object" && product.stock !== null) {
+        return Number(product.stock.quantity ?? product.stock.count ?? 0) || 0;
+    }
+    return Number(product.stock ?? 0) || 0;
+}
+
+function setProductNumericStock(product, nextStock) {
+    const safeStock = Math.max(0, Math.floor(Number(nextStock) || 0));
+    if (typeof product.stock === "object" && product.stock !== null) {
+        product.stock = { ...product.stock, quantity: safeStock, count: safeStock };
+        product.markModified("stock");
+    } else {
+        product.stock = safeStock;
+    }
+    product.inStock = safeStock > 0;
+    return safeStock;
+}
+
+function escapeOrderRegex(str) {
+    return String(str || "").replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&");
+}
 const WhatsAppDelivery = require("../models/WhatsAppDelivery");
 const {
     sendWhatsAppMessage,
@@ -163,6 +188,7 @@ async function attemptWhatsAppSend({
         await sendWhatsAppMessage(normalizedPhone, messageText);
 
         let documentSent = false;
+        let docErrorMsg = "";
         if (documentPath && fs.existsSync(documentPath)) {
             try {
                 await sendWhatsAppDocument(
@@ -174,7 +200,8 @@ async function attemptWhatsAppSend({
                 documentSent = true;
                 console.log(`[WhatsApp] Invoice document sent for order ${orderId} to ${normalizedPhone}`);
             } catch (docErr) {
-                console.error(`[WhatsApp] Failed to attach document for order ${orderId}:`, docErr.message);
+                docErrorMsg = String(docErr?.message || "Document send failed");
+                console.error(`[WhatsApp] Failed to attach document for order ${orderId}:`, docErrorMsg);
             }
         }
 
@@ -184,7 +211,7 @@ async function attemptWhatsAppSend({
         }
         delivery.status = "sent";
         delivery.sentAt = new Date();
-        delivery.lastError = "";
+        delivery.lastError = docErrorMsg;
         await delivery.save();
 
         console.log(`[WhatsApp] ${type} sent for order ${orderId} to ${normalizedPhone}`);
@@ -376,17 +403,24 @@ exports.sendShipmentUpdate = async (req, res) => {
             }
 
             if (targetUserId) {
-                await Notification.create({
-                    recipientId: targetUserId.toString(),
-                    userId: targetUserId,
-                    recipientRole: "user",
-                    type: normalizedStatus,
-                    title: `Order Status: ${normalizedStatus} 📦`,
-                    message: `Your order #${orderId} status has been updated to "${normalizedStatus}".`,
-                    orderId: orderId,
-                    read: false,
-                    isRead: false,
-                });
+                const notifEventKey = `notif:shipment-status:${orderId}:${normalizedStatus.toLowerCase().replace(/\s+/g, "_")}`;
+                try {
+                    const shipNotif = await Notification.create({
+                        recipientId: targetUserId.toString(),
+                        userId: targetUserId,
+                        recipientRole: "user",
+                        type: "shipment-status",
+                        title: `Order Status: ${normalizedStatus}`,
+                        message: `Your order #${orderId} status has been updated to "${normalizedStatus}".`,
+                        orderId: orderId,
+                        eventKey: notifEventKey,
+                        read: false,
+                        isRead: false,
+                    });
+                    emitNotificationCreated(shipNotif);
+                } catch (dupErr) {
+                    if (dupErr?.code !== 11000) throw dupErr;
+                }
             }
         } catch (notifErr) {
             console.error("Shipment notification creation error:", notifErr.message);
@@ -462,6 +496,13 @@ exports.retryWhatsAppDelivery = async (req, res) => {
             });
         }
 
+        if (!mongoose.Types.ObjectId.isValid(deliveryId) || !/^[0-9a-fA-F]{24}$/.test(deliveryId)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid deliveryId format.",
+            });
+        }
+
         const delivery = await WhatsAppDelivery.findById(deliveryId);
         if (!delivery) {
             return res.status(404).json({
@@ -486,6 +527,21 @@ exports.retryWhatsAppDelivery = async (req, res) => {
             await delivery.save();
         }
 
+        let retryDocumentPath = delivery.documentPath || "";
+        let retryDocumentCaption = "";
+        if (delivery.type === "order-confirmation" && delivery.orderId && (!retryDocumentPath || !fs.existsSync(retryDocumentPath))) {
+            try {
+                const orderDoc = await Order.findOne({ orderId: delivery.orderId }).lean();
+                if (orderDoc) {
+                    const invoiceRes = await generateOrderInvoice(orderDoc);
+                    retryDocumentPath = invoiceRes?.filePath || "";
+                    retryDocumentCaption = `ShopKart Tax Invoice - Order #${delivery.orderId}`;
+                }
+            } catch (invErr) {
+                console.warn("Retry invoice regeneration warning:", invErr.message);
+            }
+        }
+
         const result = await attemptWhatsAppSend({
             eventKey: delivery.eventKey,
             type: delivery.type,
@@ -493,6 +549,8 @@ exports.retryWhatsAppDelivery = async (req, res) => {
             phone: delivery.phone,
             customerName: delivery.customerName,
             messageText: delivery.messageText,
+            documentPath: retryDocumentPath || undefined,
+            documentCaption: retryDocumentCaption || undefined,
             metadata: delivery.metadata,
         });
 
@@ -600,7 +658,7 @@ exports.downloadInvoice = async (req, res) => {
             }
         }
 
-        // Check if PDF file exists on disk
+        // Check if PDF file exists on disk and is still fresh compared to order updates
         const effectiveOrderId = orderDoc?.orderId || orderId;
         const primaryPath = path.join(INVOICES_DIR, `ShopKart_Invoice_${effectiveOrderId}.pdf`);
         const fallbackPath = path.join(INVOICES_DIR, `Invoice_${effectiveOrderId}.pdf`);
@@ -608,7 +666,17 @@ exports.downloadInvoice = async (req, res) => {
             ? primaryPath
             : ((fs.existsSync(fallbackPath) && fs.statSync(fallbackPath).size > 500) ? fallbackPath : null);
 
-        // If not found on disk, generate it dynamically from orderDoc or delivery
+        if (invoicePath && orderDoc?.updatedAt) {
+            try {
+                const pdfMtime = fs.statSync(invoicePath).mtimeMs;
+                const orderUpdatedMs = new Date(orderDoc.updatedAt).getTime();
+                if (Number.isFinite(orderUpdatedMs) && orderUpdatedMs > pdfMtime) {
+                    invoicePath = null;
+                }
+            } catch {}
+        }
+
+        // If not found on disk or stale, generate it dynamically from orderDoc or delivery
         if (!invoicePath) {
             if (orderDoc) {
                 const customerObj = orderDoc.customer || {};
@@ -629,6 +697,7 @@ exports.downloadInvoice = async (req, res) => {
                     subtotalAmount: orderDoc.subtotalAmount ?? orderDoc.subtotal ?? orderDoc.totalAmount ?? 0,
                     deliveryCost: orderDoc.deliveryCost ?? orderDoc.deliveryFee ?? 0,
                     rewardCoinsUsed: orderDoc.rewardCoinsUsed ?? 0,
+                    discount: orderDoc.discount ?? orderDoc.couponDiscount ?? 0,
                     totalAmount: orderDoc.totalAmount ?? orderDoc.grandTotal ?? orderDoc.total ?? 0,
                     orderStatus: orderDoc.orderStatus || "Order Placed",
                     paymentMethod: orderDoc.paymentMethod || "Online / UPI",
@@ -685,6 +754,496 @@ exports.downloadInvoice = async (req, res) => {
     }
 };
 
+const Payment = require("../models/Payment");
+const { emitOrderEvent, emitNotificationCreated } = require("../services/supportSocketService");
+
+/* ================================================================
+   INTERNAL HELPERS: Quote calculation & Verified Order persistence
+================================================================ */
+async function computeVerifiedOrderQuote(orderData = {}) {
+    let orderId = String(orderData?.orderId || "").trim();
+    if (!orderId) {
+        orderId = `SK${Date.now().toString().slice(-6)}`;
+    }
+
+    const rawProducts = Array.isArray(orderData.products)
+        ? orderData.products
+        : (Array.isArray(orderData.items) ? orderData.items : []);
+
+    if (rawProducts.length === 0) {
+        return { ok: false, status: 400, message: "Your order must contain at least one product." };
+    }
+
+    const checkoutMode = String(orderData.checkoutMode || "").toLowerCase() === "buy_now" ? "buy_now" : "cart";
+
+    if (checkoutMode === "buy_now" && rawProducts.length !== 1) {
+        return { ok: false, status: 400, message: "Direct Buy Now orders must contain exactly one product item." };
+    }
+
+    let calculatedSubtotal = 0;
+    const verifiedProducts = [];
+    const productTotalsMap = new Map();
+    const variantTotalsMap = new Map();
+
+    for (const item of rawProducts) {
+        const pId = item.id || item.productId || item._id;
+        const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
+        if (!pId) {
+            return { ok: false, status: 400, message: "Each order item must include a valid product identifier." };
+        }
+
+        const isMongoId = typeof pId === "string" && /^[0-9a-fA-F]{24}$/.test(pId);
+        const dbProduct = await Product.findOne({
+            $or: [
+                ...(isMongoId ? [{ _id: pId }] : []),
+                { productId: pId },
+                { sku: pId },
+            ],
+        });
+
+        let itemName = item.name || item.productName || "Product";
+        let itemImage = item.image || item.imageUrl || "";
+
+        if (!dbProduct) {
+            return { ok: false, status: 400, message: `Product "${itemName}" is no longer available in the catalog.` };
+        }
+
+        itemName = dbProduct.name || dbProduct.productName || itemName;
+        itemImage = itemImage || dbProduct.image || (Array.isArray(dbProduct.images) ? dbProduct.images[0] : "");
+
+        const prodKey = String(dbProduct._id);
+        const combinedProdQty = (productTotalsMap.get(prodKey) || 0) + qty;
+        productTotalsMap.set(prodKey, combinedProdQty);
+
+        const availableStock = getProductNumericStock(dbProduct);
+        if (dbProduct.inStock === false || availableStock <= 0 || availableStock < combinedProdQty) {
+            return {
+                ok: false,
+                status: 400,
+                message: `Product "${itemName}" is out of stock or requested quantity (${combinedProdQty}) exceeds available stock (${availableStock}).`,
+            };
+        }
+
+        let itemPrice = Number(item.price) || 0;
+        let matchedVar = null;
+        const baseDbPrice = Number(dbProduct.discountPrice) > 0
+            ? Number(dbProduct.discountPrice)
+            : (Number(dbProduct.price) > 0 ? Number(dbProduct.price) : itemPrice);
+
+        if (Array.isArray(dbProduct.variants) && dbProduct.variants.length > 0) {
+            const variantId = item.variantId;
+            const color = item.selectedColor || item.color;
+            const storage = item.selectedStorage || item.storage;
+            matchedVar = dbProduct.variants.find((v) =>
+                (variantId && (v.variantId === variantId || v.sku === variantId)) ||
+                ((!color || String(v.color).toLowerCase() === String(color).toLowerCase()) &&
+                 (!storage || String(v.storage).toLowerCase() === String(storage).toLowerCase()))
+            );
+            if (matchedVar) {
+                const varKey = `${prodKey}:${String(matchedVar.variantId || matchedVar.sku || `${matchedVar.color || ""}_${matchedVar.storage || ""}`)}`;
+                const combinedVarQty = (variantTotalsMap.get(varKey) || 0) + qty;
+                variantTotalsMap.set(varKey, combinedVarQty);
+
+                const varStock = Number(matchedVar.stock ?? 0);
+                if (matchedVar.inStock === false || varStock < combinedVarQty) {
+                    return {
+                        ok: false,
+                        status: 400,
+                        message: `Selected variant for "${itemName}" is out of stock or requested quantity (${combinedVarQty}) exceeds available stock (${varStock}).`,
+                    };
+                }
+                const varPrice = Number(matchedVar.price);
+                itemPrice = varPrice > 0 ? varPrice : baseDbPrice;
+            } else {
+                itemPrice = baseDbPrice;
+            }
+        } else {
+            itemPrice = baseDbPrice;
+        }
+
+        calculatedSubtotal += itemPrice * qty;
+        verifiedProducts.push({
+            ...item,
+            id: item.id || item.productId || String(dbProduct._id),
+            productId: item.productId || dbProduct.productId || String(dbProduct._id),
+            name: itemName,
+            productName: itemName,
+            price: itemPrice,
+            quantity: qty,
+            image: itemImage,
+            imageUrl: itemImage,
+        });
+    }
+
+    if (verifiedProducts.length === 0) {
+        return { ok: false, status: 400, message: "Your order must contain at least one valid product." };
+    }
+
+    let normalizedDeliveryOption = "standard";
+    if (typeof orderData.deliveryOption === "string") {
+        normalizedDeliveryOption = orderData.deliveryOption;
+    } else if (orderData.deliveryOption && typeof orderData.deliveryOption === "object") {
+        normalizedDeliveryOption = orderData.deliveryOption.method || orderData.deliveryOption.title || "standard";
+    }
+
+    const delOptLower = String(normalizedDeliveryOption || "").toLowerCase();
+    const minExpectedDeliveryCost = delOptLower.includes("same day")
+        ? 149
+        : delOptLower.includes("express")
+            ? 99
+            : 0;
+    const hasExplicitDeliveryCost = orderData.deliveryCost !== undefined && orderData.deliveryCost !== null && orderData.deliveryCost !== "";
+    const parsedDeliveryCost = hasExplicitDeliveryCost && Number.isFinite(Number(orderData.deliveryCost))
+        ? Math.max(0, Number(orderData.deliveryCost))
+        : minExpectedDeliveryCost;
+    const deliveryCost = Math.max(minExpectedDeliveryCost, parsedDeliveryCost);
+
+    const rewardCoinsUsed = Math.min(calculatedSubtotal, Math.max(0, Number(orderData.rewardCoinsUsed) || 0));
+
+    let discount = Math.min(calculatedSubtotal, Math.max(0, Number(orderData.discount || orderData.couponDiscount) || 0));
+    const rawCouponRef = orderData.couponCode || (typeof orderData.appliedCoupon === "string" ? orderData.appliedCoupon : orderData.appliedCoupon?.code) || "";
+    const appliedCouponCode = String(rawCouponRef).trim().toUpperCase();
+    let appliedCouponId = null;
+
+    if (appliedCouponCode) {
+        const couponDoc = await Coupon.findOne({ code: appliedCouponCode });
+        if (!couponDoc) {
+            return { ok: false, status: 400, message: `Invalid coupon code '${appliedCouponCode}'.` };
+        }
+        const isAct = (couponDoc.status ? couponDoc.status === "Active" : true) && couponDoc.isActive !== false && couponDoc.active !== false;
+        const minOrd = Number(couponDoc.minimumOrder ?? couponDoc.minPurchaseAmount ?? 0) || 0;
+        const limit = Number(couponDoc.usageLimit || 0);
+        const used = Number(couponDoc.usedCount || 0);
+        const now = new Date();
+        if (!isAct || (couponDoc.endDate && new Date(couponDoc.endDate) < now) || (limit > 0 && used >= limit) || calculatedSubtotal < minOrd) {
+            return { ok: false, status: 400, message: `Coupon '${appliedCouponCode}' is not eligible for this order.` };
+        }
+        const discType = String(couponDoc.discountType || "percentage").toLowerCase();
+        const discVal = Number(couponDoc.discountValue ?? couponDoc.value ?? 0) || 0;
+        const maxDisc = Number(couponDoc.maximumDiscount ?? couponDoc.maxDiscount ?? 0) || 0;
+        if (discType.includes("flat") || discType.includes("fixed")) {
+            discount = Math.min(discVal, calculatedSubtotal);
+        } else {
+            discount = Math.round((calculatedSubtotal * discVal) / 100);
+            if (maxDisc > 0 && discount > maxDisc) discount = maxDisc;
+        }
+        appliedCouponId = couponDoc._id;
+    }
+
+    const verifiedTotal = Math.max(0, calculatedSubtotal + deliveryCost - rewardCoinsUsed - discount);
+
+    return {
+        ok: true,
+        orderId,
+        checkoutMode,
+        verifiedProducts,
+        calculatedSubtotal,
+        normalizedDeliveryOption,
+        deliveryCost,
+        rewardCoinsUsed,
+        appliedCouponCode,
+        appliedCouponId,
+        discount,
+        verifiedTotal,
+    };
+}
+
+async function persistVerifiedOrder({ reqUser, orderData = {}, verifiedPayment = null }) {
+    const resolvedUserId = String(reqUser.id || reqUser._id);
+    const customer = orderData.customer || {};
+    const customerName = customer.name || orderData.customerName || reqUser.name || "Customer";
+    const customerEmail = ((reqUser.role !== "admin" && reqUser.email)
+        ? reqUser.email
+        : (customer.email || orderData.customerEmail || reqUser.email || "")).toLowerCase().trim();
+    const customerPhone = customer.phone || orderData.customerPhone || reqUser.phone || reqUser.mobileNumber || "";
+
+    const requestedOrderId = String(orderData?.orderId || verifiedPayment?.orderId || "").trim() || `SK${Date.now().toString().slice(-6)}`;
+
+    // Prevent duplicate order creation for same orderId
+    const existingOrderRecord = await Order.findOne({ orderId: requestedOrderId });
+    if (existingOrderRecord) {
+        const ownerId = String(existingOrderRecord.userId || existingOrderRecord.customer?.id || "");
+        const ownerEmail = String(existingOrderRecord.customerEmail || existingOrderRecord.customer?.email || "").toLowerCase().trim();
+        const isSameOwner = (ownerId && ownerId === resolvedUserId) || (ownerEmail && customerEmail && ownerEmail === customerEmail);
+        if (!isSameOwner && reqUser.role !== "admin") {
+            return { ok: false, status: 409, message: "Order ID already exists for another account." };
+        }
+        return {
+            ok: true,
+            status: 200,
+            order: existingOrderRecord,
+            duplicateOrderIgnored: true,
+            message: "Order already persisted in database.",
+        };
+    }
+
+    const quote = await computeVerifiedOrderQuote({ ...orderData, orderId: requestedOrderId });
+    if (!quote.ok) {
+        return quote;
+    }
+
+    const orderId = quote.orderId;
+    const rawMethod = String(verifiedPayment?.method || orderData.paymentMethod || "cod").trim().toLowerCase();
+    const isOnlineMethod = rawMethod.includes("upi") || rawMethod.includes("card") || rawMethod.includes("online");
+    const rawPayStatus = String(verifiedPayment ? verifiedPayment.status : (orderData.paymentStatus || "Pending")).trim();
+
+    if (rawPayStatus.toLowerCase() === "failed" || rawPayStatus.toLowerCase() === "cancelled") {
+        return { ok: false, status: 400, message: "Cannot place an order with a failed or cancelled payment status." };
+    }
+
+    let linkedPayment = verifiedPayment;
+    if (isOnlineMethod && !linkedPayment) {
+        const candidatePaymentId = String(orderData.paymentId || "").trim();
+        if (candidatePaymentId) {
+            linkedPayment = await Payment.findOne({ paymentId: candidatePaymentId, orderId, status: "Paid" }).lean();
+            if (linkedPayment && String(linkedPayment.userId) !== resolvedUserId && reqUser.role !== "admin") {
+                return { ok: false, status: 403, message: "Payment record does not belong to your account." };
+            }
+        }
+        if ((rawPayStatus === "Paid" || rawPayStatus === "Completed") && (!linkedPayment || linkedPayment.status !== "Paid")) {
+            return {
+                ok: false,
+                status: 402,
+                message: "Online payment must be verified through the payment gateway before marking order Paid.",
+            };
+        }
+    }
+
+    const normalizedPaymentStatus = linkedPayment?.status === "Paid"
+        ? "Paid"
+        : (rawPayStatus === "Completed" ? "Paid" : (["Pending", "Paid", "Refunded"].includes(rawPayStatus) ? rawPayStatus : "Pending"));
+
+    const invoiceNumber = orderData.invoiceNumber || `INV-${orderId}`;
+    const savedOrder = await Order.create({
+        orderId,
+        checkoutMode: quote.checkoutMode,
+        userId: resolvedUserId,
+        customerName,
+        customerEmail,
+        customerPhone,
+        invoiceNumber,
+        deliveryOption: quote.normalizedDeliveryOption,
+        expectedDeliveryDate: orderData.expectedDeliveryDate || "",
+        subtotalAmount: quote.calculatedSubtotal,
+        deliveryCost: quote.deliveryCost,
+        rewardCoinsUsed: quote.rewardCoinsUsed,
+        rewardCoinsEarned: Math.max(0, Number(orderData.rewardCoinsEarned) || 0),
+        couponCode: quote.appliedCouponCode || undefined,
+        discount: quote.discount,
+        totalAmount: quote.verifiedTotal,
+        paymentMethod: String(verifiedPayment?.method || orderData.paymentMethod || "cod"),
+        paymentStatus: normalizedPaymentStatus,
+        paymentId: linkedPayment?.paymentId || orderData.paymentId || "",
+        orderStatus: "Order Placed",
+        transactionId: linkedPayment?.transactionId || (orderData.transactionId ? String(orderData.transactionId) : ""),
+        shippingAddress: orderData.shippingAddress || undefined,
+        trackingId: orderData.trackingId || `TRK${Date.now().toString().slice(-8)}`,
+        trackingHistory: Array.isArray(orderData.trackingHistory) && orderData.trackingHistory.length > 0
+            ? orderData.trackingHistory
+            : [{ status: "Order Placed", location: "ShopKart Fulfilment Center", date: new Date(), completed: true }],
+        products: quote.verifiedProducts,
+        customer: {
+            name: customerName,
+            email: customerEmail,
+            phone: customerPhone,
+            address: customer.address || orderData.shippingAddress?.street || orderData.shippingAddress?.houseNumber || "",
+            city: customer.city || orderData.shippingAddress?.city || "",
+            state: customer.state || orderData.shippingAddress?.state || "",
+            district: customer.district || orderData.shippingAddress?.area || "",
+            pincode: customer.pincode || orderData.shippingAddress?.pincode || "",
+            id: resolvedUserId,
+            userId: resolvedUserId,
+        },
+    });
+
+    if (quote.appliedCouponId) {
+        await Coupon.updateOne({ _id: quote.appliedCouponId }, { $inc: { usedCount: 1 } });
+    }
+
+    // Safe Inventory decrement in MongoDB for purchased products and variants
+    for (const item of quote.verifiedProducts) {
+        const pId = item.id || item.productId || item._id;
+        const qty = Math.max(1, Number(item.quantity) || 1);
+        if (!pId) continue;
+
+        try {
+            const isMongoId = typeof pId === "string" && /^[0-9a-fA-F]{24}$/.test(pId);
+            const product = await Product.findOne({
+                $or: [
+                    ...(isMongoId ? [{ _id: pId }] : []),
+                    { productId: pId },
+                    { sku: pId },
+                ],
+            });
+
+            if (product) {
+                const prevStock = getProductNumericStock(product);
+                const nextStock = setProductNumericStock(product, prevStock - qty);
+
+                if (Array.isArray(product.variants) && product.variants.length > 0) {
+                    const variantId = item.variantId;
+                    const color = item.selectedColor || item.color;
+                    const storage = item.selectedStorage || item.storage;
+
+                    let matched = null;
+                    if (variantId) {
+                        matched = product.variants.find((v) => v.variantId === variantId || v.sku === variantId);
+                    }
+                    if (!matched && (color || storage)) {
+                        matched = product.variants.find((v) => {
+                            const cMatch = !color || !v.color || String(v.color).toLowerCase() === String(color).toLowerCase();
+                            const sMatch = !storage || !v.storage || String(v.storage).toLowerCase() === String(storage).toLowerCase();
+                            return cMatch && sMatch;
+                        });
+                    }
+
+                    if (matched) {
+                        matched.stock = Math.max(0, (Number(matched.stock) || 0) - qty);
+                        matched.inStock = matched.stock > 0;
+                        product.markModified("variants");
+                    }
+                }
+
+                await product.save();
+
+                if (prevStock > 0 && nextStock === 0) {
+                    try {
+                        const { notifyWishlistCustomersOnProductUpdate } = require("../services/productNotificationService");
+                        await notifyWishlistCustomersOnProductUpdate({
+                            previousProduct: { ...product.toObject(), stock: prevStock },
+                            updatedProduct: product.toObject(),
+                        });
+                    } catch (nErr) {
+                        console.warn("Notice: Wishlist out-of-stock notification error on order:", nErr.message);
+                    }
+                }
+            }
+        } catch (stockErr) {
+            console.error(`Inventory decrement error for product ${pId}:`, stockErr.message);
+        }
+    }
+
+    // Create in-app notifications for customer and admin with idempotent eventKeys + Socket.IO push
+    try {
+        let targetUserId = resolvedUserId || savedOrder.customer?.id || savedOrder.customer?._id || savedOrder.customer?.userId || savedOrder.userId;
+        if (!targetUserId && customerEmail) {
+            const userDoc = await User.findOne({ email: customerEmail }).select("_id").lean();
+            if (userDoc) targetUserId = userDoc._id;
+        }
+
+        if (targetUserId) {
+            const userOrderNotif = await Notification.create({
+                recipientId: targetUserId.toString(),
+                userId: targetUserId,
+                recipientRole: "user",
+                type: "Order Confirmed",
+                title: "Order Placed! 🛍️",
+                message: `Your order #${orderId} of ₹${Number(savedOrder.totalAmount || 0).toLocaleString("en-IN")} has been successfully placed.`,
+                orderId: orderId,
+                eventKey: `order_placed_user_${orderId}`,
+                read: false,
+                isRead: false,
+                metadata: { orderId, totalAmount: savedOrder.totalAmount },
+            }).catch((e) => { if (e?.code !== 11000) throw e; return null; });
+            if (userOrderNotif) emitNotificationCreated(userOrderNotif);
+
+            if (normalizedPaymentStatus === "Paid" && linkedPayment?.transactionId) {
+                const userPayNotif = await Notification.create({
+                    recipientId: targetUserId.toString(),
+                    userId: targetUserId,
+                    recipientRole: "user",
+                    type: "payment",
+                    title: "Payment Successful 💳",
+                    message: `Payment of ₹${Number(savedOrder.totalAmount || 0).toLocaleString("en-IN")} via ${String(savedOrder.paymentMethod).toUpperCase()} (${linkedPayment.transactionId}) confirmed for Order #${orderId}.`,
+                    orderId,
+                    eventKey: `payment_paid_user_${orderId}`,
+                    read: false,
+                    isRead: false,
+                    metadata: { orderId, paymentId: linkedPayment.paymentId, transactionId: linkedPayment.transactionId },
+                }).catch((e) => { if (e?.code !== 11000) throw e; return null; });
+                if (userPayNotif) emitNotificationCreated(userPayNotif);
+            }
+        }
+
+        const adminOrderNotif = await Notification.create({
+            recipientId: "admin",
+            recipientRole: "admin",
+            type: "New Order",
+            title: "New Order Received! 🛒",
+            message: `Order #${orderId} of ₹${Number(savedOrder.totalAmount || 0).toLocaleString("en-IN")} placed by ${customerName}.`,
+            orderId: orderId,
+            eventKey: `order_placed_admin_${orderId}`,
+            read: false,
+            isRead: false,
+            metadata: { orderId, customerName, customerEmail, totalAmount: savedOrder.totalAmount },
+        }).catch((e) => { if (e?.code !== 11000) throw e; return null; });
+        if (adminOrderNotif) emitNotificationCreated(adminOrderNotif);
+
+        if (normalizedPaymentStatus === "Paid" && linkedPayment?.transactionId) {
+            const adminPayNotif = await Notification.create({
+                recipientId: "admin",
+                recipientRole: "admin",
+                type: "payment",
+                title: "Online Payment Received 💳",
+                message: `₹${Number(savedOrder.totalAmount || 0).toLocaleString("en-IN")} received via ${String(savedOrder.paymentMethod).toUpperCase()} for Order #${orderId} (Ref: ${linkedPayment.transactionId}).`,
+                orderId,
+                eventKey: `payment_paid_admin_${orderId}`,
+                read: false,
+                isRead: false,
+                metadata: { orderId, paymentId: linkedPayment.paymentId, transactionId: linkedPayment.transactionId, customerName, customerEmail },
+            }).catch((e) => { if (e?.code !== 11000) throw e; return null; });
+            if (adminPayNotif) emitNotificationCreated(adminPayNotif);
+        }
+    } catch (notifErr) {
+        console.error("Order notification creation error in createOrder:", notifErr.message);
+    }
+
+    // WhatsApp order confirmation with actual PDF invoice document attached
+    if (customerPhone) {
+        try {
+            let invoicePath = null;
+            try {
+                invoicePath = await generateOrderInvoicePDF(savedOrder);
+            } catch (pdfErr) {
+                console.error("PDF invoice generation failed in createOrder:", pdfErr.message);
+            }
+
+            const eventKey = `order-confirmation:${orderId}`;
+            attemptWhatsAppSend({
+                eventKey,
+                type: "order-confirmation",
+                orderId,
+                phone: customerPhone,
+                customerName,
+                messageText: buildOrderConfirmationMessage(savedOrder),
+                documentPath: invoicePath,
+                documentCaption: `ShopKart Tax Invoice - Order #${orderId}`,
+                metadata: {
+                    totalAmount: savedOrder.totalAmount,
+                    orderStatus: savedOrder.orderStatus,
+                    invoiceGenerated: Boolean(invoicePath),
+                },
+            }).catch((err) => {
+                console.error("Order confirmation WhatsApp error:", err.message);
+            });
+        } catch (waErr) {
+            console.error("WhatsApp fire-and-forget error:", waErr.message);
+        }
+    }
+
+    emitOrderEvent("orders:created", savedOrder);
+
+    return {
+        ok: true,
+        status: 201,
+        message: "Order placed and saved successfully in database.",
+        order: savedOrder,
+    };
+}
+
+exports.computeVerifiedOrderQuote = computeVerifiedOrderQuote;
+exports.persistVerifiedOrder = persistVerifiedOrder;
+
 /* ================================================================
    POST /api/orders
    Create and persist order in MongoDB (strictly authenticated)
@@ -699,320 +1258,19 @@ exports.createOrder = async (req, res) => {
         }
 
         const orderData = req.body.order || req.body;
-        let orderId = String(orderData?.orderId || "").trim();
-
-        if (!orderId) {
-            orderId = `SK${Date.now().toString().slice(-6)}`;
-        }
-        orderData.orderId = orderId;
-
-        const rawProducts = Array.isArray(orderData.products)
-            ? orderData.products
-            : (Array.isArray(orderData.items) ? orderData.items : []);
-
-        if (rawProducts.length === 0) {
-            return res.status(400).json({
+        const result = await persistVerifiedOrder({ reqUser: req.user, orderData });
+        if (!result.ok) {
+            return res.status(result.status || 400).json({
                 success: false,
-                message: "Your order must contain at least one product.",
+                message: result.message,
             });
         }
 
-        const checkoutMode = String(orderData.checkoutMode || "").toLowerCase() === "buy_now" ? "buy_now" : "cart";
-
-        // Security & Integrity: Buy Now orders must contain strictly one product item
-        if (checkoutMode === "buy_now" && rawProducts.length !== 1) {
-            return res.status(400).json({
-                success: false,
-                message: "Direct Buy Now orders must contain exactly one product item.",
-            });
-        }
-
-        orderData.products = rawProducts;
-        orderData.checkoutMode = checkoutMode;
-
-        // Derive customer identity strictly from the verified authentication token
-        const resolvedUserId = String(req.user.id || req.user._id);
-        const customer = orderData.customer || {};
-        const customerName = customer.name || orderData.customerName || req.user.name || "Customer";
-        const customerEmail = (customer.email || orderData.customerEmail || req.user.email || "").toLowerCase().trim();
-        const customerPhone = customer.phone || orderData.customerPhone || req.user.phone || req.user.mobileNumber || "";
-
-        // Backend Price & Stock Verification
-        let calculatedSubtotal = 0;
-        const verifiedProducts = [];
-
-        for (const item of orderData.products) {
-            const pId = item.id || item.productId || item._id;
-            const qty = Math.max(1, Number(item.quantity) || 1);
-            if (!pId) continue;
-
-            const isMongoId = typeof pId === "string" && /^[0-9a-fA-F]{24}$/.test(pId);
-            const dbProduct = await Product.findOne({
-                $or: [
-                    ...(isMongoId ? [{ _id: pId }] : []),
-                    { productId: pId },
-                    { sku: pId },
-                ],
-            });
-
-            let itemName = item.name || item.productName || "Product";
-            let itemImage = item.image || item.imageUrl || "";
-
-            if (!dbProduct) {
-                return res.status(400).json({
-                    success: false,
-                    message: `Product "${itemName}" is no longer available in the catalog.`,
-                });
-            }
-
-            itemName = dbProduct.name || dbProduct.productName || itemName;
-            itemImage = itemImage || dbProduct.image || (Array.isArray(dbProduct.images) ? dbProduct.images[0] : "");
-
-            // Stock validation
-            const availableStock = typeof dbProduct.stock === "object" && dbProduct.stock !== null
-                ? Number(dbProduct.stock.quantity ?? dbProduct.stock.count ?? 0)
-                : Number(dbProduct.stock ?? 0);
-
-            if (dbProduct.inStock === false || availableStock <= 0 || availableStock < qty) {
-                return res.status(400).json({
-                    success: false,
-                    message: `Product "${itemName}" is out of stock or requested quantity (${qty}) exceeds available stock (${availableStock}).`,
-                });
-            }
-
-            let itemPrice = Number(item.price) || 0;
-            let matchedVar = null;
-
-            const baseDbPrice = Number(dbProduct.discountPrice) > 0 
-                ? Number(dbProduct.discountPrice) 
-                : (Number(dbProduct.price) > 0 ? Number(dbProduct.price) : itemPrice);
-
-            // Variant price and stock resolution
-            if (Array.isArray(dbProduct.variants) && dbProduct.variants.length > 0) {
-                const variantId = item.variantId;
-                const color = item.selectedColor || item.color;
-                const storage = item.selectedStorage || item.storage;
-                matchedVar = dbProduct.variants.find((v) => 
-                    (variantId && (v.variantId === variantId || v.sku === variantId)) ||
-                    ((!color || String(v.color).toLowerCase() === String(color).toLowerCase()) &&
-                     (!storage || String(v.storage).toLowerCase() === String(storage).toLowerCase()))
-                );
-                if (matchedVar) {
-                    const varStock = Number(matchedVar.stock ?? 0);
-                    if (matchedVar.inStock === false || varStock < qty) {
-                        return res.status(400).json({
-                            success: false,
-                            message: `Selected variant for "${itemName}" is out of stock or requested quantity (${qty}) exceeds available stock (${varStock}).`,
-                        });
-                    }
-                    const varPrice = Number(matchedVar.price);
-                    itemPrice = varPrice > 0 ? varPrice : baseDbPrice;
-                } else {
-                    itemPrice = baseDbPrice;
-                }
-            } else {
-                itemPrice = baseDbPrice;
-            }
-
-            calculatedSubtotal += itemPrice * qty;
-            verifiedProducts.push({
-                ...item,
-                id: item.id || item.productId || (dbProduct ? String(dbProduct._id) : pId),
-                productId: item.productId || (dbProduct ? dbProduct.productId || String(dbProduct._id) : pId),
-                name: itemName,
-                productName: itemName,
-                price: itemPrice,
-                quantity: qty,
-                image: itemImage,
-                imageUrl: itemImage,
-            });
-        }
-
-        // Calculate verified totals
-        const deliveryCost = Number(orderData.deliveryCost) || (orderData.deliveryOption === "Express delivery" ? 99 : (orderData.deliveryOption === "Same day delivery" ? 149 : 0));
-        const rewardCoinsUsed = Math.min(calculatedSubtotal, Math.max(0, Number(orderData.rewardCoinsUsed) || 0));
-        const discount = Math.max(0, Number(orderData.discount || orderData.couponDiscount) || 0);
-        const verifiedTotal = Math.max(0, calculatedSubtotal + deliveryCost - rewardCoinsUsed - discount);
-
-        const invoiceNumber = orderData.invoiceNumber || `INV-${orderId}`;
-
-        let normalizedDeliveryOption = "standard";
-        if (typeof orderData.deliveryOption === "string") {
-            normalizedDeliveryOption = orderData.deliveryOption;
-        } else if (orderData.deliveryOption && typeof orderData.deliveryOption === "object") {
-            normalizedDeliveryOption = orderData.deliveryOption.method || orderData.deliveryOption.title || "standard";
-        }
-
-        const savedOrder = await Order.findOneAndUpdate(
-            { orderId },
-            {
-                ...orderData,
-                deliveryOption: normalizedDeliveryOption,
-                userId: resolvedUserId,
-                customerName,
-                customerEmail,
-                customerPhone,
-                invoiceNumber,
-                subtotalAmount: calculatedSubtotal,
-                deliveryCost,
-                rewardCoinsUsed,
-                totalAmount: verifiedTotal,
-                products: verifiedProducts,
-                customer: {
-                    ...customer,
-                    id: resolvedUserId,
-                    userId: resolvedUserId,
-                    name: customerName,
-                    email: customerEmail,
-                    phone: customerPhone,
-                },
-            },
-            { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
-        );
-
-        // Safe Inventory decrement in MongoDB for purchased products and variants
-        if (Array.isArray(orderData.products)) {
-            for (const item of orderData.products) {
-                const pId = item.id || item.productId || item._id;
-                const qty = Number(item.quantity) || 1;
-                if (!pId) continue;
-
-                try {
-                    const isMongoId = typeof pId === "string" && /^[0-9a-fA-F]{24}$/.test(pId);
-                    const product = await Product.findOne({
-                        $or: [
-                            ...(isMongoId ? [{ _id: pId }] : []),
-                            { productId: pId },
-                            { sku: pId },
-                        ],
-                    });
-
-                    if (product) {
-                        product.stock = Math.max(0, (Number(product.stock) || 0) - qty);
-                        product.inStock = product.stock > 0;
-
-                        if (Array.isArray(product.variants) && product.variants.length > 0) {
-                            const variantId = item.variantId;
-                            const color = item.selectedColor || item.color;
-                            const storage = item.selectedStorage || item.storage;
-
-                            let matched = null;
-                            if (variantId) {
-                                matched = product.variants.find((v) => v.variantId === variantId || v.sku === variantId);
-                            }
-                            if (!matched && (color || storage)) {
-                                matched = product.variants.find((v) => {
-                                    const cMatch = !color || !v.color || String(v.color).toLowerCase() === String(color).toLowerCase();
-                                    const sMatch = !storage || !v.storage || String(v.storage).toLowerCase() === String(storage).toLowerCase();
-                                    return cMatch && sMatch;
-                                });
-                            }
-
-                            if (matched) {
-                                matched.stock = Math.max(0, (Number(matched.stock) || 0) - qty);
-                                matched.inStock = matched.stock > 0;
-                            }
-                        }
-
-                        const prevStock = Number(product.stock) || 0;
-                        await product.save();
-
-                        // Notify wishlisted customers if order depleted stock to 0
-                        if (prevStock > 0 && product.stock === 0) {
-                            try {
-                                const { notifyWishlistCustomersOnProductUpdate } = require("../services/productNotificationService");
-                                await notifyWishlistCustomersOnProductUpdate({
-                                    previousProduct: { ...product.toObject(), stock: prevStock },
-                                    updatedProduct: product.toObject(),
-                                });
-                            } catch (nErr) {
-                                console.warn("Notice: Wishlist out-of-stock notification error on order:", nErr.message);
-                            }
-                        }
-                    }
-                } catch (stockErr) {
-                    console.error(`Inventory decrement error for product ${pId}:`, stockErr.message);
-                }
-            }
-        }
-
-        // Create in-app notifications for customer and admin
-        try {
-            let targetUserId = resolvedUserId || savedOrder.customer?.id || savedOrder.customer?._id || savedOrder.customer?.userId || savedOrder.userId;
-            if (!targetUserId) {
-                const customerEmail = (savedOrder.customerEmail || savedOrder.customer?.email || "").toLowerCase().trim();
-                if (customerEmail) {
-                    const userDoc = await User.findOne({ email: customerEmail });
-                    if (userDoc) targetUserId = userDoc._id;
-                }
-            }
-
-            if (targetUserId) {
-                await Notification.create({
-                    recipientId: targetUserId.toString(),
-                    userId: targetUserId,
-                    recipientRole: "user",
-                    type: "Order Confirmed",
-                    title: "Order Placed! 🛍️",
-                    message: `Your order #${orderId} of ₹${Number(savedOrder.totalAmount || 0).toLocaleString("en-IN")} has been successfully placed.`,
-                    orderId: orderId,
-                    read: false,
-                    isRead: false,
-                });
-            }
-
-            // Admin notification
-            await Notification.create({
-                recipientId: "admin",
-                recipientRole: "admin",
-                type: "New Order",
-                title: "New Order Received! 🛒",
-                message: `Order #${orderId} of ₹${Number(savedOrder.totalAmount || 0).toLocaleString("en-IN")} placed by ${customerName}.`,
-                orderId: orderId,
-                read: false,
-                isRead: false,
-            });
-        } catch (notifErr) {
-            console.error("Order notification creation error in createOrder:", notifErr.message);
-        }
-
-        // WhatsApp order confirmation with actual PDF invoice document attached
-        if (customerPhone) {
-            try {
-                let invoicePath = null;
-                try {
-                    invoicePath = await generateOrderInvoicePDF(savedOrder);
-                } catch (pdfErr) {
-                    console.error("PDF invoice generation failed in createOrder:", pdfErr.message);
-                }
-
-                const eventKey = `order-confirmation:${orderId}`;
-                attemptWhatsAppSend({
-                    eventKey,
-                    type: "order-confirmation",
-                    orderId,
-                    phone: customerPhone,
-                    customerName,
-                    messageText: buildOrderConfirmationMessage(savedOrder),
-                    documentPath: invoicePath,
-                    documentCaption: `ShopKart Tax Invoice - Order #${orderId}`,
-                    metadata: {
-                        totalAmount: savedOrder.totalAmount,
-                        orderStatus: savedOrder.orderStatus,
-                        invoiceGenerated: Boolean(invoicePath),
-                    },
-                }).catch((err) => {
-                    console.error("Order confirmation WhatsApp error:", err.message);
-                });
-            } catch (waErr) {
-                console.error("WhatsApp fire-and-forget error:", waErr.message);
-            }
-        }
-
-        return res.status(201).json({
+        return res.status(result.status || 201).json({
             success: true,
-            message: "Order placed and saved successfully in database.",
-            order: savedOrder,
+            message: result.message,
+            order: result.order,
+            ...(result.duplicateOrderIgnored ? { duplicateOrderIgnored: true } : {}),
         });
     } catch (error) {
         console.error("Create order error:", error.message);
@@ -1033,9 +1291,10 @@ exports.getOrders = async (req, res) => {
 
         // Customer isolation: Non-admin users see strictly their own orders
         if (!req.user || req.user.role !== "admin") {
-            const userId = String(req.user?.id || req.user?._id || "");
+            const userId = String(req.user?.id || req.user?._id || "").trim();
             const email = String(req.user?.email || "").toLowerCase().trim();
             const isMongoId = mongoose.Types.ObjectId.isValid(userId) && /^[0-9a-fA-F]{24}$/.test(userId);
+            const emailRegex = email ? new RegExp(`^${escapeOrderRegex(email)}$`, "i") : null;
 
             const userFilter = [
                 ...(userId ? [
@@ -1044,9 +1303,10 @@ exports.getOrders = async (req, res) => {
                     { "customer.userId": userId },
                     ...(isMongoId ? [{ userId: new mongoose.Types.ObjectId(userId) }] : []),
                 ] : []),
-                ...(email ? [
-                    { customerEmail: email },
-                    { "customer.email": email },
+                ...(emailRegex ? [
+                    { customerEmail: emailRegex },
+                    { "customer.email": emailRegex },
+                    { email: emailRegex },
                 ] : []),
             ];
 
@@ -1062,7 +1322,7 @@ exports.getOrders = async (req, res) => {
         }
 
         if (req.query.search) {
-            const regex = new RegExp(String(req.query.search).trim(), "i");
+            const regex = new RegExp(escapeOrderRegex(String(req.query.search).trim()), "i");
             const searchOr = [
                 { orderId: regex },
                 { "customer.name": regex },
@@ -1160,7 +1420,7 @@ exports.getOrderById = async (req, res) => {
             const matchesEmail = orderEmail && reqEmail && orderEmail === reqEmail;
             const matchesPhone = orderPhone && reqPhone && orderPhone.slice(-10) === reqPhone.slice(-10);
 
-            const isOwner = matchesUserId || matchesEmail || matchesPhone;
+            const isOwner = matchesUserId || matchesEmail || (!orderEmail && !orderUserId && matchesPhone);
             if (!isOwner) {
                 return res.status(403).json({
                     success: false,
@@ -1216,8 +1476,13 @@ exports.updateOrder = async (req, res) => {
             ? normalizeOrderStatus(updates.orderStatus)
             : previousStatus;
 
-        // If tracking history is updated or status changed
-        if (updates.orderStatus && newStatus !== previousStatus) {
+        // If explicit trackingHistory supplied, sync it; otherwise append milestone on status change
+        if (Array.isArray(updates.trackingHistory)) {
+            existingOrder.trackingHistory = updates.trackingHistory;
+            if (updates.orderStatus) {
+                existingOrder.orderStatus = newStatus;
+            }
+        } else if (updates.orderStatus && newStatus !== previousStatus) {
             existingOrder.orderStatus = newStatus;
             existingOrder.trackingHistory = existingOrder.trackingHistory || [];
             existingOrder.trackingHistory.push({
@@ -1262,14 +1527,51 @@ exports.updateOrder = async (req, res) => {
         }
 
         const saved = await existingOrder.save();
+        const resolvedOrderId = saved.orderId || orderIdParam;
 
-        // If status changed and customer has phone, trigger WhatsApp shipment update
+        // If status changed, create deduplicated in-app notification + WhatsApp shipment update
+        if (newStatus !== previousStatus) {
+            try {
+                let targetUserId = saved.customer?.id || saved.customer?._id || saved.customer?.userId || saved.userId;
+                if (!targetUserId) {
+                    const customerEmail = (saved.customer?.email || saved.customerEmail || "").toLowerCase().trim();
+                    if (customerEmail) {
+                        const userDoc = await User.findOne({ email: customerEmail }).select("_id").lean();
+                        if (userDoc) targetUserId = userDoc._id;
+                    }
+                }
+                if (targetUserId) {
+                    const notifEventKey = `notif:shipment-status:${resolvedOrderId}:${newStatus.toLowerCase().replace(/\s+/g, "_")}`;
+                    const updNotif = await Notification.create({
+                        recipientId: targetUserId.toString(),
+                        userId: targetUserId,
+                        recipientRole: "user",
+                        type: "shipment-status",
+                        title: `Order Status: ${newStatus}`,
+                        message: `Your order #${resolvedOrderId} status has been updated to "${newStatus}".`,
+                        orderId: resolvedOrderId,
+                        eventKey: notifEventKey,
+                        read: false,
+                        isRead: false,
+                    }).catch((err) => {
+                        if (err?.code !== 11000) {
+                            console.error("Update order notification creation error:", err.message);
+                        }
+                        return null;
+                    });
+                    if (updNotif) emitNotificationCreated(updNotif);
+                }
+            } catch (notifErr) {
+                console.error("Update order notification lookup error:", notifErr.message);
+            }
+        }
+
         if (newStatus !== previousStatus && saved.customer?.phone) {
-            const eventKey = `shipment-${orderId}-${newStatus.toLowerCase().replace(/\s+/g, "_")}`;
+            const eventKey = `shipment-status:${resolvedOrderId}:${newStatus.toLowerCase().replace(/\s+/g, "_")}`;
             attemptWhatsAppSend({
                 eventKey,
-                type: "shipment-status-update",
-                orderId,
+                type: "shipment-status",
+                orderId: resolvedOrderId,
                 phone: saved.customer.phone,
                 customerName: saved.customer.name,
                 messageText: buildShipmentUpdateMessage(saved, newStatus),
@@ -1282,6 +1584,13 @@ exports.updateOrder = async (req, res) => {
             }).catch((err) => {
                 console.error("WhatsApp status update notification failed:", err.message);
             });
+        }
+
+        try {
+            const { emitOrderEvent } = require("../services/supportSocketService");
+            emitOrderEvent("orders:updated", saved);
+        } catch {
+            // socket optional
         }
 
         return res.json({
@@ -1410,13 +1719,35 @@ exports.cancelOrder = async (req, res) => {
                         ],
                     });
                     if (product) {
-                        const prevStock = Number(product.stock) || 0;
-                        product.stock = prevStock + qty;
-                        product.inStock = product.stock > 0;
+                        const prevStock = getProductNumericStock(product);
+                        const nextStock = setProductNumericStock(product, prevStock + qty);
+
+                        if (Array.isArray(product.variants) && product.variants.length > 0) {
+                            const variantId = item.variantId;
+                            const color = item.selectedColor || item.color;
+                            const storage = item.selectedStorage || item.storage;
+                            let matchedVar = null;
+                            if (variantId) {
+                                matchedVar = product.variants.find((v) => v.variantId === variantId || v.sku === variantId);
+                            }
+                            if (!matchedVar && (color || storage)) {
+                                matchedVar = product.variants.find((v) => {
+                                    const cMatch = !color || !v.color || String(v.color).toLowerCase() === String(color).toLowerCase();
+                                    const sMatch = !storage || !v.storage || String(v.storage).toLowerCase() === String(storage).toLowerCase();
+                                    return cMatch && sMatch;
+                                });
+                            }
+                            if (matchedVar) {
+                                matchedVar.stock = (Number(matchedVar.stock) || 0) + qty;
+                                matchedVar.inStock = matchedVar.stock > 0;
+                                product.markModified("variants");
+                            }
+                        }
+
                         await product.save();
 
                         // Notify wishlisted customers if cancellation restocked an out-of-stock product
-                        if (prevStock <= 0 && product.stock > 0) {
+                        if (prevStock <= 0 && nextStock > 0) {
                             try {
                                 const { notifyWishlistCustomersOnProductUpdate } = require("../services/productNotificationService");
                                 await notifyWishlistCustomersOnProductUpdate({
@@ -1438,7 +1769,7 @@ exports.cancelOrder = async (req, res) => {
         try {
             const targetUserId = req.user.id || req.user._id || order.userId;
             if (targetUserId) {
-                await Notification.create({
+                const cancelNotif = await Notification.create({
                     recipientId: targetUserId.toString(),
                     userId: targetUserId,
                     recipientRole: "user",
@@ -1446,9 +1777,11 @@ exports.cancelOrder = async (req, res) => {
                     title: "Order Cancelled",
                     message: `Your order #${order.orderId} has been successfully cancelled.`,
                     orderId: order.orderId,
+                    eventKey: `order_cancelled_${order.orderId}`,
                     read: false,
                     isRead: false,
-                });
+                }).catch((e) => { if (e?.code !== 11000) throw e; return null; });
+                if (cancelNotif) emitNotificationCreated(cancelNotif);
             }
         } catch (notifErr) {
             console.error("Notification creation error upon cancellation:", notifErr.message);
@@ -1512,6 +1845,23 @@ exports.requestReturn = async (req, res) => {
             });
         }
 
+        // Enforce order ownership for non-admin customers
+        if (req.user.role !== "admin") {
+            const reqUserId = String(req.user.id || req.user._id || "").trim();
+            const reqEmail = String(req.user.email || "").toLowerCase().trim();
+            const orderUserId = String(order.userId || order.customer?.id || order.customer?._id || order.customer?.userId || "").trim();
+            const orderEmail = String(order.customerEmail || order.customer?.email || "").toLowerCase().trim();
+            const isOwner =
+                (orderUserId && reqUserId && orderUserId === reqUserId) ||
+                (orderEmail && reqEmail && orderEmail === reqEmail);
+            if (!isOwner) {
+                return res.status(403).json({
+                    success: false,
+                    message: "Access denied. You can only request returns for your own orders.",
+                });
+            }
+        }
+
         // Must be Delivered to request return
         if (order.orderStatus !== "Delivered") {
             return res.status(400).json({
@@ -1526,11 +1876,15 @@ exports.requestReturn = async (req, res) => {
             order.replacementStatus = "Request Submitted";
             order.replacementReason = reason;
             order.replacementDescription = description || "";
+            order.replacementMobile = mobile ? String(mobile).trim() : "";
+            order.replacementPickupAddress = String(pickupAddress).trim();
         } else {
             order.returnRequestId = requestId;
             order.returnStatus = "Request Submitted";
             order.returnReason = reason;
             order.returnDescription = description || "";
+            order.returnMobile = mobile ? String(mobile).trim() : "";
+            order.returnPickupAddress = String(pickupAddress).trim();
         }
 
         const saved = await order.save();

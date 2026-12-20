@@ -25,6 +25,7 @@ import CustomerHeader from "./CustomerHeader";
 import API_BASE_URL from "../../config/api";
 import { downloadOrderInvoice } from "../../utils/invoiceDownloader";
 import { getProductImage } from "../../utils/customerProductImages";
+import { getRoleAuthToken } from "../../services/socketClient";
 
 import "./OrderSuccess.css";
 import "./HomeFooter.css";
@@ -44,12 +45,11 @@ export default function OrderSuccess() {
     ========================================================= */
     useEffect(() => {
         let isMounted = true;
-        setLoading(true);
-
-        const token = localStorage.getItem("shopkartToken");
+        const token = getRoleAuthToken("customer");
 
         const fetchServerOrder = async () => {
             if (token && orderId) {
+                if (isMounted) setLoading(true);
                 try {
                     const res = await fetch(`${API_BASE_URL}/api/orders/${encodeURIComponent(orderId)}`, {
                         headers: { Authorization: `Bearer ${token}` }
@@ -73,17 +73,22 @@ export default function OrderSuccess() {
             if (foundOnServer || !isMounted) return;
 
             try {
+                const savedUser = JSON.parse(localStorage.getItem("shopkartUser") || "null");
+                const currentEmail = String(savedUser?.email || "").trim().toLowerCase();
                 const orders = JSON.parse(
                     localStorage.getItem("shopkartOrders") || "[]"
                 );
 
                 const foundOrder = Array.isArray(orders)
-                    ? orders.find(
-                        (item) =>
+                    ? orders.find((item) => {
+                        const idMatches =
                             String(item.orderId || "") === String(orderId) ||
                             String(item.id || "") === String(orderId) ||
-                            String(item._id || "") === String(orderId)
-                    )
+                            String(item._id || "") === String(orderId);
+                        if (!idMatches) return false;
+                        const ordEmail = String(item?.customer?.email || item?.customerEmail || item?.email || "").trim().toLowerCase();
+                        return currentEmail ? ordEmail === currentEmail : !ordEmail;
+                    })
                     : null;
 
                 if (isMounted) {
@@ -98,9 +103,14 @@ export default function OrderSuccess() {
             }
         });
 
-        // Load reward balance
+        // Load reward balance (account-scoped)
         try {
-            const coins = Number(localStorage.getItem("shopkartRewardCoins") || 0);
+            const savedUser = JSON.parse(localStorage.getItem("shopkartUser") || "null");
+            const currentEmail = String(savedUser?.email || "").trim().toLowerCase();
+            const coinsKey = currentEmail
+                ? `shopkartRewardCoins_${encodeURIComponent(currentEmail)}`
+                : "shopkartRewardCoins";
+            const coins = Number(localStorage.getItem(coinsKey) || 0);
             setRewardCoins(Number.isFinite(coins) ? coins : 0);
         } catch {
             setRewardCoins(0);

@@ -114,6 +114,7 @@ export default function Login() {
 
             if (data.token) {
                 localStorage.setItem("shopkartToken", data.token);
+                localStorage.setItem("shopkartCustomerToken", data.token);
             }
 
             clearProductsCache();
