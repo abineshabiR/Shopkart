@@ -11,6 +11,8 @@
 const isLocalHostName = (host) =>
     host === "localhost" || host === "127.0.0.1" || host === "::1";
 
+const PRODUCTION_FALLBACK_API_URL = "https://shopkart-lgh8.onrender.com";
+
 const getApiBaseUrl = () => {
     const browserHost =
         typeof window !== "undefined" && window.location?.hostname
@@ -32,16 +34,21 @@ const getApiBaseUrl = () => {
             }
             return envUrl.replace(/\/+$/, "");
         } catch {
-            return envUrl;
+            return envUrl.replace(/\/+$/, "");
         }
     }
 
-    // 2. In browser environments, connect to backend port 5000 on the same host (localhost on desktop, LAN IP on mobile)
+    // 2. Hosted Netlify fallback if VITE_API_URL was omitted in site build settings
+    if (browserHost && /\.netlify\.app$/i.test(browserHost)) {
+        return PRODUCTION_FALLBACK_API_URL;
+    }
+
+    // 3. In local desktop/LAN browser environments, connect to backend port 5000 on the same host
     if (browserHost) {
         return `${browserProtocol}//${browserHost}:5000`;
     }
 
-    // 3. Fallback for SSR / Node environments
+    // 4. Fallback for SSR / Node environments
     return "http://localhost:5000";
 };
 

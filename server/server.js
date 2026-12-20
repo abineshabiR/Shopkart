@@ -28,18 +28,23 @@ const allowedOrigins = [
     "http://localhost:3000",
     "http://127.0.0.1:5173",
     "http://127.0.0.1:3000",
+    "https://shopkarrt.netlify.app",
     ...(process.env.CLIENT_URL
         ? process.env.CLIENT_URL.split(",").map((u) => u.trim().replace(/\/+$/, "")).filter(Boolean)
         : []),
 ];
 
-const pagesPreviewPatterns = allowedOrigins
+const previewOriginPatterns = allowedOrigins
     .map((u) => {
         try {
             const parsed = new URL(u);
             if (parsed.hostname.endsWith(".pages.dev")) {
                 const escapedHost = parsed.hostname.replace(/\./g, "\\.");
                 return new RegExp(`^https:\\/\\/(?:[a-z0-9-]+\\.)*${escapedHost}$`, "i");
+            }
+            if (parsed.hostname.endsWith(".netlify.app")) {
+                const escapedHost = parsed.hostname.replace(/\./g, "\\.");
+                return new RegExp(`^https:\\/\\/(?:[a-z0-9-]+--)*${escapedHost}$`, "i");
             }
         } catch {
             // ignore non-URL entries such as "*"
@@ -54,13 +59,19 @@ const isAllowedOrigin = (origin) => {
     if (allowedOrigins.includes(normalizedOrigin) || allowedOrigins.includes("*")) {
         return true;
     }
-    if (pagesPreviewPatterns.some((pattern) => pattern.test(normalizedOrigin))) {
+    if (previewOriginPatterns.some((pattern) => pattern.test(normalizedOrigin))) {
         return true;
     }
-    // Optional Cloudflare Pages (*.pages.dev) support for zero-cost preview/production origins
+    // Optional preview subdomain support for Cloudflare Pages (*.pages.dev) and Netlify (*.netlify.app)
     if (
         process.env.ALLOW_CLOUDFLARE_PAGES === "true" &&
         /^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.pages\.dev$/i.test(normalizedOrigin)
+    ) {
+        return true;
+    }
+    if (
+        process.env.ALLOW_NETLIFY_PREVIEWS === "true" &&
+        /^https:\/\/[a-z0-9-]+(?:--[a-z0-9-]+)*\.netlify\.app$/i.test(normalizedOrigin)
     ) {
         return true;
     }
